@@ -1121,7 +1121,7 @@ jobs:
                   result[name]={"encoding":"gzip+base64","sha256":hashlib.sha256(raw).hexdigest(),"lines":len(raw.splitlines()),"data":base64.b64encode(gzip.compress(raw,compresslevel=6)).decode()}
           (d/"compile-evidence.json").write_text(json.dumps(result,indent=2)+"\n")
           PY
-          target="campaigns/CurveYield_DEX_Simplified_Native_Fees_v21_full_fork_evidence_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}.json"
+          target="source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_Simplified_Native_Fees_v21_full_fork_evidence_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}.json"
           ref="development/dex-simplified-native-fees-v1"
           old="$(gh api "repos/curveyield3/Audit-Controller/contents/$target?ref=$ref" --jq .sha 2>/dev/null || true)"
           base64 -w0 .source-zip-smoke/compile-evidence.json > .source-zip-smoke/evidence.b64
