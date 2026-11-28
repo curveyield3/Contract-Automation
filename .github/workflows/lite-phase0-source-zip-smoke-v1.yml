@@ -72,7 +72,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Read source export mode
+        id: export_mode
+        run: |
+          mode="$(jq -r '.mode' .github/smoke-trigger/lite-phase0-source-zip-smoke-v1.json)"
+          if [ "$mode" = "EXPORT_VERIFIED_V21_SOURCE" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@v4
+        if: steps.export_mode.outputs.enabled != 'true'
         with:
           node-version: '22'
       - uses: actions/setup-python@v5
@@ -335,7 +345,55 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"project_dir={project}\n")
           PY
+      - name: Package verified V21 source and save privately
+        if: steps.export_mode.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, os, pathlib, zipfile
+          root = pathlib.Path(".source-project/CurveYield_DEX_Simplified_Native_Fees_v5")
+          prefix = "CurveYield_DEX_Simplified_Native_Fees_v21/"
+          out = pathlib.Path(".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v21_source.zip")
+          files = sorted(p for p in (root / "workspace").rglob("*") if p.is_file())
+          assert len(files) == 311
+          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+              for p in files:
+                  info = zipfile.ZipInfo(prefix + p.relative_to(root).as_posix())
+                  info.compress_type = zipfile.ZIP_DEFLATED
+                  info.external_attr = 0o100644 << 16
+                  z.writestr(info, p.read_bytes(), compresslevel=9)
+          with zipfile.ZipFile(out) as z:
+              assert z.testzip() is None
+              names = sorted(z.namelist())
+              assert len(names) == 311 and len(set(names)) == 311
+              manifest = "".join(f"{hashlib.sha256(z.read(n)).hexdigest()}  {n[len(prefix):]}\n" for n in names)
+              digest = hashlib.sha256(manifest.encode()).hexdigest()
+              assert digest == os.environ["V21_WORKSPACE_SHA256"], digest
+          print("Verified packaged V21 workspace:", len(names), "files; SHA256", digest)
+          PY
+          archive=.source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v21_source.zip
+          target=campaigns/CurveYield_DEX_Simplified_Native_Fees_v21_source.zip
+          ref=development/dex-simplified-native-fees-v1
+          repo=curveyield3/Audit-Controller
+          sha256sum "$archive"
+          existing="$(gh api "repos/$repo/contents/$target?ref=$ref" --jq .sha 2>/dev/null || true)"
+          if [ -n "$existing" ]; then
+            blob="$existing"
+          else
+            base64 -w0 "$archive" > .source-zip-smoke/source-export.b64
+            jq -n --arg branch "$ref" --rawfile content .source-zip-smoke/source-export.b64 '{branch:$branch,message:"Archive exact verified DEX V21 source workspace",content:$content}' > .source-zip-smoke/source-export.json
+            gh api --method PUT "repos/$repo/contents/$target" --input .source-zip-smoke/source-export.json > .source-zip-smoke/source-export-result.json
+            blob="$(jq -r .content.sha .source-zip-smoke/source-export-result.json)"
+            echo "Private archive commit: $(jq -r .commit.sha .source-zip-smoke/source-export-result.json)"
+          fi
+          gh api "repos/$repo/git/blobs/$blob" --jq .content | base64 --decode > .source-zip-smoke/verified-export.zip
+          cmp "$archive" .source-zip-smoke/verified-export.zip
+          echo "Private source ZIP verified byte-for-byte: $blob"
       - name: Install locked compiler dependencies
+        if: steps.export_mode.outputs.enabled != 'true'
         id: install
         env:
           PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
@@ -356,9 +414,11 @@ jobs:
           ln -s "$compiler_dir/node_modules/@openzeppelin/contracts" node_modules/@openzeppelin/contracts
           node -e 'const p=require("./node_modules/@openzeppelin/contracts/package.json"); if(p.version!=="5.4.0") process.exit(1); console.log("Resolved OpenZeppelin:",p.version)' >> "$GITHUB_WORKSPACE/.source-zip-smoke/install.log"
       - uses: foundry-rs/foundry-toolchain@v1
+        if: steps.export_mode.outputs.enabled != 'true'
         with:
           version: stable
       - name: Compile, deploy and qualify V21 retained scoped checks plus expanded accounting qualification on an isolated Base fork
+        if: steps.export_mode.outputs.enabled != 'true'
         id: compile
         env:
           PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
@@ -1025,7 +1085,7 @@ jobs:
           console.log('V21 isolated Base fork qualification passed: 18 deployments, matched measured MEV runtime, two modes, native fee/cap/exemptions, maximum multiplication overflow, static floor, extreme threshold, zero combined cap, zero-surcharge activity/cache, and liquidity/swap callbacks.');
           JS
       - name: Preserve private fork qualification evidence
-        if: ${{ always() }}
+        if: ${{ always() && steps.export_mode.outputs.enabled != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
           RPC_BASE: ${{ secrets.RPC_BASE2 }}
