@@ -379,10 +379,14 @@ jobs:
           ref=development/dex-simplified-native-fees-v1
           repo=curveyield3/Audit-Controller
           sha256sum "$archive"
-          existing="$(gh api "repos/$repo/contents/$target?ref=$ref" --jq .sha 2>/dev/null || true)"
-          if [ -n "$existing" ]; then
+          if existing="$(gh api "repos/$repo/contents/$target?ref=$ref" --jq .sha 2>.source-zip-smoke/export-lookup.err)"; then
+            [[ "$existing" =~ ^[0-9a-f]{40}$ ]]
             blob="$existing"
           else
+            if ! grep -q 'HTTP 404' .source-zip-smoke/export-lookup.err && ! printf '%s' "$existing" | grep -q '"status":"404"'; then
+              cat .source-zip-smoke/export-lookup.err >&2
+              exit 1
+            fi
             base64 -w0 "$archive" > .source-zip-smoke/source-export.b64
             jq -n --arg branch "$ref" --rawfile content .source-zip-smoke/source-export.b64 '{branch:$branch,message:"Archive exact verified DEX V21 source workspace",content:$content}' > .source-zip-smoke/source-export.json
             gh api --method PUT "repos/$repo/contents/$target" --input .source-zip-smoke/source-export.json > .source-zip-smoke/source-export-result.json
