@@ -1,0 +1,61 @@
+# v1 — transaction driver for the finite CurveYield 7733 handoff
+name: CurveYield testnet transaction driver v1
+on:
+  workflow_dispatch:
+    inputs:
+      campaign:
+        description: Shared node campaign ID
+        type: string
+        required: true
+  push:
+    paths:
+      - '.github/workflows/curveyield-testnet-transaction-driver.yml'
+permissions:
+  contents: read
+jobs:
+  testnet-handoff-driver:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.head_commit.message == 'Live testnet handoff cross-repository campaign 4618771003204')
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    concurrency:
+      group: curveyield-7733-handoff-driver
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CAMPAIGN: ${{ inputs.campaign || '4618771003204' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: curveyield3/CurveYield-Chain
+          ref: 5b511b6f35c5c09b250a320419051db92ceadd71
+          persist-credentials: false
+      - name: Load existing configured signer and verify testnet signing
+        env:
+          CURVEYIELD_CHAIN_SIGNER: ${{ secrets.CURVEYIELD_CHAIN_SIGNER }}
+        run: |
+          set -euo pipefail
+          [[ "$CAMPAIGN" =~ ^[0-9]+$ ]]
+          python3 -m pip install --quiet eth-account==0.13.7
+          python3 node/testnet-handoff-v4.py wallet
+      - name: Deposit test ETH to the existing 7733 chain
+        env:
+          CURVEYIELD_CHAIN_SIGNER: ${{ secrets.CURVEYIELD_CHAIN_SIGNER }}
+        run: python3 node/testnet-handoff-v4.py fund
+      - name: Wait for node A and sign first test transaction
+        env:
+          CURVEYIELD_CHAIN_SIGNER: ${{ secrets.CURVEYIELD_CHAIN_SIGNER }}
+        run: python3 node/testnet-handoff-v4.py tx1
+      - name: Wait for node B and sign second test transaction
+        env:
+          CURVEYIELD_CHAIN_SIGNER: ${{ secrets.CURVEYIELD_CHAIN_SIGNER }}
+        run: python3 node/testnet-handoff-v4.py tx2
+      - name: Verify both receipts, parent publication and handoff
+        run: python3 node/testnet-handoff-v4.py verify
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: handoff-${{ env.CAMPAIGN }}-driver-evidence
+          path: evidence/
+          retention-days: 14
