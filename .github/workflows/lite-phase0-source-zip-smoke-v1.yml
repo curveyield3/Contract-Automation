@@ -165,7 +165,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh api 'repos/curveyield3/Audit-Controller/contents/campaigns/CurveYield_DEX_Simplified_Native_Fees_v5_compile_upstream_dependency.json?ref=development/dex-simplified-native-fees-v1' --jq .content | base64 --decode > .source-zip-smoke/prior-compile-evidence.json
+          gh api 'repos/curveyield3/Audit-Controller/contents/source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_Simplified_Native_Fees_v5_compile_upstream_dependency.json?ref=development/dex-simplified-native-fees-v1' --jq .content | base64 --decode > .source-zip-smoke/prior-compile-evidence.json
           python3 - <<'PY'
           import os,json,pathlib
           d=pathlib.Path(os.environ['PROJECT_DIR'])/'deployment-artifacts'
@@ -211,7 +211,7 @@ jobs:
           result=dict(sourceBlob=os.environ["SOURCE_BLOB"],sourceSha256=os.environ["SOURCE_SHA256"],sourceCommit=os.environ["SOURCE_COMMIT"],runId=os.environ["GITHUB_RUN_ID"],runAttempt=os.environ["GITHUB_RUN_ATTEMPT"],sourceStatus=os.environ["SOURCE_STATUS"],installStatus=os.environ["INSTALL_STATUS"],compileStatus=os.environ["COMPILE_STATUS"],installLog=log("install.log"),compileLog=log("compile.log"),forkStatus=os.environ["FORK_STATUS"],forkLog=log("fork.log"),buildReport=json.loads(reports[-1].read_text()) if reports else None)
           (d/"compile-evidence.json").write_text(json.dumps(result,indent=2)+"\n")
           PY
-          target="campaigns/CurveYield_DEX_Simplified_Native_Fees_v6_deployment_evidence_v1.json"
+          target="source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_Simplified_Native_Fees_v6_deployment_evidence_v1.json"
           ref="development/dex-simplified-native-fees-v1"
           old="$(gh api "repos/curveyield3/Audit-Controller/contents/$target?ref=$ref" --jq .sha 2>/dev/null || true)"
           base64 -w0 .source-zip-smoke/compile-evidence.json > .source-zip-smoke/evidence.b64
