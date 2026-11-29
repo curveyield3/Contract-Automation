@@ -76,8 +76,11 @@ export async function materializeFrozenVendorRootAdapter(projectRoot, { fsApi = 
     packages.push(`@balancer-labs/${packageName}`);
   }
 
-  const permit2Target = path.join(nodeModulesRoot, '@uniswap', 'permit2');
-  if (!await directoryExists(permit2Target, fsApi)) throw new Error('Frozen vendor adapter requires installed @uniswap/permit2');
+  // Prefer the source-bound vendored interfaces; retain compatibility with older packages.
+  const vendoredPermit2 = path.join(workspaceRoot, 'vendor', 'permit2-upstream');
+  const permit2Target = await directoryExists(vendoredPermit2, fsApi)
+    ? vendoredPermit2 : path.join(nodeModulesRoot, '@uniswap', 'permit2');
+  if (!await directoryExists(permit2Target, fsApi)) throw new Error('Permit2 source dependency unavailable');
   await ensureDirectorySymlink(path.join(nodeModulesRoot, 'permit2'), permit2Target, fsApi);
 
   return {
