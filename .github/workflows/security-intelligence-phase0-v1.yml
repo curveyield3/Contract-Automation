@@ -239,7 +239,18 @@ jobs:
                         .completedCount==.eligibleCount and .failedCount==0 and
                         ([.contractResults[] | select(.status=="COMPLETED")]|length)==.eligibleCount) or
                        (.componentStatus=="NOT_APPLICABLE" and .eligibleCount==0 and
-                        (.contractResults|length)==.sourceArtifactCount))' \
+                        (.contractResults|length)==.sourceArtifactCount) or
+                       (.componentStatus=="UNSUPPORTED_EVM_TARGET" and .version=="0.24.8" and
+                        .failedCount==0 and .unsupportedCount>0 and
+                        (.completedCount+.unsupportedCount)==.eligibleCount and
+                        (.contractResults|length)==.sourceArtifactCount and
+                        ([.contractResults[]|select(.status=="COMPLETED")]|length)==.completedCount and
+                        ([.contractResults[]|select(.status=="UNSUPPORTED_EVM_TARGET")]|length)==.unsupportedCount and
+                        all(.contractResults[];
+                          .status=="COMPLETED" or .status=="NOT_EXECUTABLE" or .status=="UNLINKED_RUNTIME" or
+                          (.status=="UNSUPPORTED_EVM_TARGET" and
+                           (.evmTarget=="cancun" or .evmTarget=="prague" or .evmTarget=="osaka") and
+                           .reason=="MYTHRIL_0_24_8_CANCUN_OPCODE_SUPPORT_MISSING"))))' \
               .preflight-output/evidence/MYTHRIL_v1.json >/dev/null
             test -s .preflight-output/evidence/REVIEW_INVENTORY_v1.json
             jq -e --slurpfile inv .preflight-output/evidence/REVIEW_INVENTORY_v1.json '

@@ -17,6 +17,16 @@ const mythrilComplete=mythril?.componentStatus==='COMPLETED' && mythril?.eligibl
   mythril.failedCount===0;
 const mythrilNotApplicable=mythril?.componentStatus==='NOT_APPLICABLE' && mythril?.eligibleCount===0 &&
   Array.isArray(mythril?.contractResults) && mythril.contractResults.length===mythril.sourceArtifactCount;
+const mythrilUnsupported=mythril?.componentStatus==='UNSUPPORTED_EVM_TARGET' &&
+  mythril?.version==='0.24.8' && mythril.failedCount===0 &&
+  Number.isSafeInteger(mythril.unsupportedCount) && mythril.unsupportedCount>0 &&
+  mythril.completedCount+mythril.unsupportedCount===mythril.eligibleCount &&
+  Array.isArray(mythril.contractResults) && mythril.contractResults.length===mythril.sourceArtifactCount &&
+  mythril.contractResults.filter(r=>r.status==='COMPLETED').length===mythril.completedCount &&
+  mythril.contractResults.filter(r=>r.status==='UNSUPPORTED_EVM_TARGET').length===mythril.unsupportedCount &&
+  mythril.contractResults.every(r=>['COMPLETED','NOT_EXECUTABLE','UNLINKED_RUNTIME'].includes(r.status)||
+    (r.status==='UNSUPPORTED_EVM_TARGET'&&['cancun','prague','osaka'].includes(r.evmTarget)&&
+      r.reason==='MYTHRIL_0_24_8_CANCUN_OPCODE_SUPPORT_MISSING'));
 const wakeComplete=wake?.componentStatus==='COMPLETED' && wake?.solidityUnitCount>0 &&
   Array.isArray(wake?.unitResults) && wake.unitResults.length===wake.solidityUnitCount &&
   wake.unitResults.every(unit=>unit.status==='COMPLETED');
@@ -40,7 +50,8 @@ if(!source)warn('SOURCE_INTELLIGENCE_MISSING','SOURCE_INTELLIGENCE_AUTOMATED_v1.
 if(!slither||slither.componentStatus!=='COMPLETED')warn('SLITHER_INCOMPLETE','SLITHER_v1.json.componentStatus','COMPLETED',slither?.componentStatus??'missing','Inspect Slither native evidence and compiler settings');
 if(wakeUnsupported)warn('WAKE_UNSUPPORTED_COMPILER','WAKE_v1.json.componentStatus','No Wake coverage for compiler versions below 0.6.2',wake?.componentStatus,'Wake 4.21.0 cannot compile authenticated legacy source; retain explicit coverage limitation');
 else if(!wakeComplete&&!wakeNotApplicable)warn('WAKE_INCOMPLETE','WAKE_v1.json.componentStatus','COMPLETED or legitimate zero-Solidity NOT_APPLICABLE',wake?.componentStatus??'missing','Inspect Wake native detections, compiler cache and source unit failures');
-if(!mythrilComplete&&!mythrilNotApplicable)warn('MYTHRIL_INCOMPLETE','MYTHRIL_v1.json.componentStatus','COMPLETED or no executable in-scope runtime NOT_APPLICABLE',mythril?.componentStatus??'missing','Inspect Mythril contractResults, pinned bytecode and execution limits');
+if(mythrilUnsupported)warn('MYTHRIL_UNSUPPORTED_EVM_TARGET','MYTHRIL_v1.json.componentStatus','Complete symbolic coverage unavailable for selected EVM target',mythril.componentStatus,'Retain explicit unsupported-runtime coverage; do not claim symbolic analysis of these contracts');
+else if(!mythrilComplete&&!mythrilNotApplicable)warn('MYTHRIL_INCOMPLETE','MYTHRIL_v1.json.componentStatus','COMPLETED or no executable in-scope runtime NOT_APPLICABLE',mythril?.componentStatus??'missing','Inspect Mythril contractResults, pinned bytecode and execution limits');
 const maintenance={};
 for(const [engine,file] of [['compilerBugs','SOLIDITY_COMPILER_BUGS_v1.json'],['solhint','SOLHINT_v1.json'],['openzeppelinUpgrades','OPENZEPPELIN_UPGRADES_v1.json']]){
   const r=read(path.join(dir,file));
@@ -50,8 +61,8 @@ for(const [engine,file] of [['compilerBugs','SOLIDITY_COMPILER_BUGS_v1.json'],['
   if(!['COMPLETED','NOT_APPLICABLE'].includes(componentStatus))warn('MAINTENANCE_CHECK_INCOMPLETE',file,'Source-bound COMPLETED or NOT_APPLICABLE',componentStatus,'Inspect independent report and its coverage limitations');
 }
 const nativeReady=sourceMatches&&source&&build?.build?.status==='completed'&&slither?.componentStatus==='COMPLETED'&&
-  (wakeComplete||wakeNotApplicable||wakeUnsupported)&&(mythrilComplete||mythrilNotApplicable);
-const status=!sourceMatches?'INCOMPLETE':!nativeReady?'PARTIAL':(wakeUnsupported||Object.values(maintenance).some(x=>!['COMPLETED','NOT_APPLICABLE'].includes(x.componentStatus)))?'COLLECTED_WITH_ANALYZER_LIMITATION':'COLLECTED';
+  (wakeComplete||wakeNotApplicable||wakeUnsupported)&&(mythrilComplete||mythrilNotApplicable||mythrilUnsupported);
+const status=!sourceMatches?'INCOMPLETE':!nativeReady?'PARTIAL':(wakeUnsupported||mythrilUnsupported||Object.values(maintenance).some(x=>!['COMPLETED','NOT_APPLICABLE'].includes(x.componentStatus)))?'COLLECTED_WITH_ANALYZER_LIMITATION':'COLLECTED';
 // Correlation is derived evidence; its failure must not change native collection status.
 let correlation=null;
 try{
@@ -64,7 +75,7 @@ try{
 }
 const names=fs.readdirSync(dir).filter(x=>x.endsWith('.json')&&x!=='PREFLIGHT_MANIFEST_v1.json').sort();
 const files=names.map(name=>{const raw=fs.readFileSync(path.join(dir,name));return {name,bytes:raw.length,sha256:crypto.createHash('sha256').update(raw).digest('hex')};});
-const manifest={schemaVersion:'curveyield-security-clean-preflight-v1',status,notSecurityVerdict:true,sourceAdmissionVerified:sourceMatches,sourceOnly:build?.build?.status!=='completed',source:{repository:request?.source?.repository??null,commit:request?.source?.commit??null,archivePath:request?.source?.archivePath??null,expectedSha256:expected,observedSha256:actual},buildStatus:build?.build?.status??null,slitherStatus:slither?.componentStatus??slither?.status??null,wakeStatus:wake?.componentStatus??wake?.status??null,wakeSolidityUnitCount:wake?.solidityUnitCount??null,wakeFindingCount:wake?.findingCount??null,mythrilStatus:mythril?.componentStatus??mythril?.status??null,mythrilEligibleCount:mythril?.eligibleCount??null,mythrilCompletedCount:mythril?.completedCount??null,mythrilFindingCount:mythril?.findingCount??null,maintenance,correlation,warnings,files};
+const manifest={schemaVersion:'curveyield-security-clean-preflight-v1',status,notSecurityVerdict:true,sourceAdmissionVerified:sourceMatches,sourceOnly:build?.build?.status!=='completed',source:{repository:request?.source?.repository??null,commit:request?.source?.commit??null,archivePath:request?.source?.archivePath??null,expectedSha256:expected,observedSha256:actual},buildStatus:build?.build?.status??null,slitherStatus:slither?.componentStatus??slither?.status??null,wakeStatus:wake?.componentStatus??wake?.status??null,wakeSolidityUnitCount:wake?.solidityUnitCount??null,wakeFindingCount:wake?.findingCount??null,mythrilStatus:mythril?.componentStatus??mythril?.status??null,mythrilEligibleCount:mythril?.eligibleCount??null,mythrilCompletedCount:mythril?.completedCount??null,mythrilUnsupportedCount:mythril?.unsupportedCount??0,mythrilFindingCount:mythril?.findingCount??null,maintenance,correlation,warnings,files};
 fs.writeFileSync(path.join(dir,'PREFLIGHT_MANIFEST_v1.json'),JSON.stringify(manifest,null,2)+'\n');
 const lines=['# Clean standalone Phase 0 evidence','','Status: **'+status+'**','',...warnings.map(x=>'- '+x.code+': '+x.configurationField+' | expected: '+JSON.stringify(x.expected)+' | observed: '+JSON.stringify(x.observed)+' | correction: '+x.requiredCorrection),'','Not a deployed-fork proof or security verdict.'];
 fs.writeFileSync(path.join(dir,'DISCOVERY_SUMMARY_v1.md'),lines.join('\n')+'\n');

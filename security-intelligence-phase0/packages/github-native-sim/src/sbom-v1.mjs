@@ -1,26 +1,16 @@
-import { readdir, readFile, stat } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
+import { collectAdmittedInventoryV1 } from './phase0-compiled-source-resolve-v1.mjs';
 import { canonicalJsonV1, digestCanonicalV1, sha256HexV1 } from './canonical-json-v1.mjs';
 
-const SKIP=new Set(['.git','node_modules','.cache','cache','coverage']);
-function posix(path){ return path.split(sep).join('/'); }
-function language(path){ return path.endsWith('.sol')?'solidity':path.endsWith('.vy')?'vyper':'other'; }
-function depKind(path){ const n=path.toLowerCase(); if(n.endsWith('package-lock.json'))return'package-lock'; if(n.endsWith('foundry.lock'))return'foundry-lock'; if(n.includes('requirements')&&n.endsWith('.txt'))return'requirements'; return'other'; }
 function hexDigest(value){ if(typeof value!=='string'||!/^0x[0-9a-fA-F]*$/.test(value))return null; return sha256HexV1(Buffer.from(value.slice(2),'hex')); }
-async function walk(root,dir=root,out=[]){ for(const entry of (await readdir(dir,{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))){ if(SKIP.has(entry.name))continue; const full=join(dir,entry.name); if(entry.isDirectory()) await walk(root,full,out); else if(entry.isFile()) out.push(full); } return out; }
 function withoutDigest(sbom){ const {sbomDigest,...rest}=sbom; return rest; }
 
 export function computeBuildSbomDigestV1(sbom){ return digestCanonicalV1(withoutDigest(sbom)); }
 
-export async function generateBuildSbomV1({projectRoot,request,build}){
+export async function generateBuildSbomV1({projectRoot,request,build,admittedInventory=null}){
   if(typeof projectRoot!=='string'||!projectRoot) throw new TypeError('projectRoot is required');
-  const files=await walk(projectRoot);
-  const sourceFiles=[]; const dependencyFiles=[];
-  for(const full of files){ const path=posix(relative(projectRoot,full)); const lower=path.toLowerCase();
-    if(lower.endsWith('.sol')||lower.endsWith('.vy')){ const bytes=await readFile(full); sourceFiles.push({path,language:language(path),sha256:sha256HexV1(bytes),bytes:bytes.length}); }
-    else if(lower.endsWith('package-lock.json')||lower.endsWith('foundry.lock')||(lower.includes('requirements')&&lower.endsWith('.txt'))){ const bytes=await readFile(full); dependencyFiles.push({path,sha256:sha256HexV1(bytes),kind:depKind(path)}); }
-  }
-  sourceFiles.sort((a,b)=>a.path.localeCompare(b.path)); dependencyFiles.sort((a,b)=>a.path.localeCompare(b.path));
+  const inventory=admittedInventory??await collectAdmittedInventoryV1(projectRoot);
+  const sourceFiles=inventory.sources.map(({path,language,sha256,bytes})=>({path,language:language.toLowerCase(),sha256,bytes}));
+  const dependencyFiles=inventory.dependencyFiles;
   const artifacts=(build?.artifacts??[]).map((artifact)=>({
     sourceName:String(artifact.sourceName??''), contractName:String(artifact.contractName??''),
     artifactSha256:digestCanonicalV1(artifact), bytecodeSha256:hexDigest(artifact.bytecode), deployedBytecodeSha256:hexDigest(artifact.deployedBytecode)

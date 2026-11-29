@@ -8,7 +8,7 @@ import unzipper from 'unzipper';
 import { checkoutExactSource, runProcess } from './execution.mjs';
 import { buildProject } from '../../runner/src/build-dispatch.mjs';
 import { runSlitherAnalysis } from './analysis.mjs';
-import { resolveCompiledSourceFile } from './phase0-compiled-source-resolve-v1.mjs';
+import { resolveCompiledSourceFile, collectAdmittedInventoryV1 } from './phase0-compiled-source-resolve-v1.mjs';
 import { generateBuildSbomV1 } from './sbom-v1.mjs';
 import { generateSourceIntelligenceTechnicalBundleV1 } from './source-intelligence-technical-v1.mjs';
 import { writeReviewInventoryOutputsV1 } from './adr-review-inventory-v1.mjs';
@@ -486,7 +486,9 @@ async function runMythrilDetectors({build,sourceCommit,auditScope,out}){
   const options={version:'0.24.8',bytecodeMode:'RUNTIME_ONLY',maxTransactions:2,maxDepth:64,
     executionTimeoutSeconds:12,solverTimeoutMilliseconds:3000,wallTimeoutMilliseconds:30000,
     onchainData:false,dependencyPruning:true};
-  let eligibleCount=0,skippedNonExecutableCount=0,skippedUnlinkedCount=0;
+  let eligibleCount=0,skippedNonExecutableCount=0,skippedUnlinkedCount=0,unsupportedCount=0;
+  const unitTargets=new Map((build.compilationUnits??[]).map(unit=>[unit.unitId,unit.settings?.evmVersion??null]));
+  const unsupportedTargets=new Set(['cancun','prague','osaka']);
   // Probe the interpreter once. Without this, a broken Mythril environment
   // produces the same false per-contract failure for every compiled artifact.
   const startup=await runProcess({command:'myth',args:['--help'],cwd:stage,timeoutMs:15000,
@@ -516,6 +518,14 @@ async function runMythrilDetectors({build,sourceCommit,auditScope,out}){
     eligibleCount++;
     record.bytecodeBytes=(raw.length-2)/2;
     record.bytecodeDigestSha256=sha256(Buffer.from(raw.slice(2),'hex'));
+    const target=unitTargets.get(artifact.compilationUnitId)??((unitTargets.size===1)?[...unitTargets.values()][0]:null);
+    record.evmTarget=target;
+    if(unsupportedTargets.has(target)){
+      record.status='UNSUPPORTED_EVM_TARGET';
+      record.reason='MYTHRIL_0_24_8_CANCUN_OPCODE_SUPPORT_MISSING';
+      unsupportedCount++;
+      continue;
+    }
     const file=path.join(stage,'runtime-'+index+'.hex');
     try{
       await fs.writeFile(file,raw+'\n');
@@ -551,8 +561,9 @@ async function runMythrilDetectors({build,sourceCommit,auditScope,out}){
   const completed=results.filter(r=>r.status==='COMPLETED').length;
   const failed=results.filter(r=>r.status==='FAILED').length;
   const hasRuntime=eligibleCount>0;
-  const componentStatus=failed>0?'FAILED':hasRuntime&&completed===eligibleCount?'COMPLETED':
-    relevant.length?'NOT_APPLICABLE':'NOT_APPLICABLE';
+  const componentStatus=failed>0?'FAILED':unsupportedCount>0?'UNSUPPORTED_EVM_TARGET':
+    hasRuntime&&completed===eligibleCount?'COMPLETED':'NOT_APPLICABLE';
+  if(unsupportedCount)limitations.push({type:'UNSUPPORTED_EVM_TARGET',reason:'Mythril 0.24.8 does not implement all Cancun opcodes; runtimes targeting Cancun or later known forks were not analyzed. This is not a zero-finding or complete-coverage result.',count:unsupportedCount});
   if(skippedUnlinkedCount)limitations.push({type:'UNLINKED_CONTRACTS',
     reason:'Unlinked compiled runtime cannot be scanned as if library addresses were known',
     count:skippedUnlinkedCount});
@@ -564,9 +575,9 @@ async function runMythrilDetectors({build,sourceCommit,auditScope,out}){
     inputMode:'EXACT_COMPILED_RUNTIME_BYTECODE_OFFLINE_SYMBOLIC',
     scope:{source:auditScope?.source??null,inScopePaths:auditScope?.inScopePaths??[]},
     status:componentStatus==='FAILED'?'failed':componentStatus==='NOT_APPLICABLE'?'not_applicable':
-      findings.length?'completed_with_findings':'completed',
+      componentStatus==='UNSUPPORTED_EVM_TARGET'?'unsupported_evm_target':findings.length?'completed_with_findings':'completed',
     componentStatus,options,sourceArtifactCount:relevant.length,eligibleCount,
-    completedCount:completed,failedCount:failed,skippedNonExecutableCount,skippedUnlinkedCount,
+    completedCount:completed,failedCount:failed,unsupportedCount,skippedNonExecutableCount,skippedUnlinkedCount,
     findingCount:findings.length,detectors:findings,contractResults:results,limitations};
 }
 
@@ -1097,6 +1108,7 @@ async function main(){
   };
 
   const build=await withProgressStage('compile-exact-build',()=>compileWithPrivateCacheV1({request,pseudo,projectRoot:detected.absolute,compile:()=>buildProject({projectRoot:detected.absolute,request:pseudo})}));
+  const admittedInventory=await withProgressStage('collect-admitted-inventory',()=>collectAdmittedInventoryV1(detected.absolute,{build,admittedRoot:extractionRoot,scope:auditScope}));
   const executionBuildArtifacts=buildExecutionArtifactBundleV2({request:pseudo,build});
   // The native compilation units are authoritative; a mixed Hardhat build can
   // expose only its primary version in build.compilerVersions. Preserve *all*
@@ -1220,9 +1232,9 @@ async function main(){
       await fs.writeFile(path.join(reportDir,'SEMGREP_v1.json'),JSON.stringify(report,null,2)+'\n');
     }
   }
-  const sbom=await withProgressStage('generate-sbom',()=>generateBuildSbomV1({projectRoot:detected.absolute,request:pseudo,build}));
-  const sourceIntelligence=await withProgressStage('generate-source-intelligence',()=>generateSourceIntelligenceTechnicalBundleV1({projectRoot:detected.absolute,request:pseudo,build,analysis:{slither,wake,mythril}}));
-  await writeReviewInventoryOutputsV1({outputDir:out,projectRoot:detected.absolute,build,request,slither,policy:process.env.ADR_DETECTION_POLICY||null,reviewPolicy:process.env.ADR_DETECTION_REVIEW_POLICY||null});
+  const sbom=await withProgressStage('generate-sbom',()=>generateBuildSbomV1({projectRoot:detected.absolute,request:pseudo,build,admittedInventory}));
+  const sourceIntelligence=await withProgressStage('generate-source-intelligence',()=>generateSourceIntelligenceTechnicalBundleV1({projectRoot:detected.absolute,request:pseudo,build,analysis:{slither,wake,mythril},admittedInventory,sharedSbom:sbom}));
+  await writeReviewInventoryOutputsV1({outputDir:out,projectRoot:detected.absolute,build,request,slither,admittedInventory,policy:process.env.ADR_DETECTION_POLICY||null,reviewPolicy:process.env.ADR_DETECTION_REVIEW_POLICY||null});
   const projectReadiness=await withProgressStage('scan-project-readiness',()=>scanProjectReadiness({projectRoot:detected.absolute,build,cfg:effectiveCfg}));
   const deployConfigExecution=await withProgressStage('execute-local-deployment-inventory',()=>executeSourceKnownLocalSetup({projectRoot:detected.absolute,projectReadiness}));
 

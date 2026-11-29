@@ -3,7 +3,7 @@ import {existsSync,readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {listAdmittedSourcesV1} from './source-intelligence-technical-v1.mjs';
+import {listAdmittedSourcesV1} from './phase0-compiled-source-resolve-v1.mjs';
 import {digestCanonicalV1} from './canonical-json-v1.mjs';
 import {buildSystemFactsV1} from './adr-system-facts-v1.mjs';
 import {loadTaxonomyV1} from './adr-taxonomy-v1.mjs';
@@ -94,13 +94,14 @@ function sourceVerifiedImportOnlyV1(source,bySource,asts,identicalSourceAliases)
   return importCount>0;
 }
 
-export async function buildReviewInventoryV1({projectRoot,build,campaign,slither=null}) {
+export async function buildReviewInventoryV1({projectRoot,build,campaign,slither=null,admittedInventory=null}) {
   if(!projectRoot||!build||!campaign)throw new TypeError('projectRoot, build, campaign required');
-  const sources=await listAdmittedSourcesV1(projectRoot), bySource=new Map();
+  const sources=admittedInventory?.sources??await listAdmittedSourcesV1(projectRoot), bySource=new Map();
   const scope=await loadAuditScope(projectRoot);
   const includeScripts=campaign?.detectionReviewPolicy==='correctness-verdict-v13';
   for(const s of sources) {
-    const bytes=await fs.readFile(path.join(projectRoot,...s.path.split('/')));
+    const bytes=Buffer.from(s.content,'utf8');
+    if(createHash('sha256').update(bytes).digest('hex')!==s.sha256)throw Error('Admitted source is not exact UTF-8: '+s.path);
     bySource.set(s.path,{...s,bytes,tier:sourceTierV1(s.path,scope,{includeScripts})});
   }
   const asts=new Map();
@@ -574,13 +575,13 @@ export async function buildReviewInventoryV1({projectRoot,build,campaign,slither
       declarations:declarations.length,contexts:contexts.length,byKind:Object.fromEntries(Object.entries(byKind).sort(([a],[b])=>a.localeCompare(b))) }});
 }
 
-export async function writeReviewInventoryOutputsV1({outputDir,projectRoot,build,request,policy,reviewPolicy=null,slither=null}) {
+export async function writeReviewInventoryOutputsV1({outputDir,projectRoot,build,request,policy,reviewPolicy=null,slither=null,admittedInventory=null}) {
   if(policy!==POLICY)return;
   const campaign={campaignId:request?.campaignId,campaignGenerationId:request?.campaignGenerationId,
     sourceSha256:request?.source?.archiveSha256,generatedAt:request?.generatedAt??new Date().toISOString(),
     ...(reviewPolicy==='correctness-verdict-v13'?{detectionReviewPolicy:reviewPolicy}:{})};
   try {
-    const inventory=await buildReviewInventoryV1({projectRoot,build,campaign,slither});
+    const inventory=await buildReviewInventoryV1({projectRoot,build,campaign,slither,admittedInventory});
     const facts=buildSystemFactsV1({inventory});
     console.log('[phase0-inventory-summary]',JSON.stringify({complete:inventory.payload.complete,sourceUnits:inventory.payload.sourceUnits.length,contexts:inventory.payload.contexts.length,missing:inventory.payload.sourceUnits.filter(s=>s.scopeTier==='IN_SCOPE'&&s.astStatus==='MISSING').slice(0,12).map(s=>s.path)}));
     await fs.mkdir(outputDir,{recursive:true});

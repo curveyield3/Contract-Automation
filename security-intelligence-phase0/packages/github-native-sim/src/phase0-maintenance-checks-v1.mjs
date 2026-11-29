@@ -73,7 +73,7 @@ async function checkSolhint(report,{build,projectRoot,auditScope,out}){
     if(remaining<=0){row.status='TIME_BUDGET_EXHAUSTED';continue;}
     // The CLI accepts glob patterns. Refuse ambiguous glob syntax instead
     // of accidentally attributing another file's lint report to this file.
-    if(/[\\*?[\]{}()!+@]/.test(rel)){row.status='UNSUPPORTED_GLOB_PATH';continue;}
+    if(/[\\*?[\]{}()!+]/.test(rel)){row.status='UNSUPPORTED_GLOB_PATH';continue;}
     const raw=await runProcess({command:cli,args:['--config',config,'--formatter','json','--disc','--noPoster','--','./'+rel],cwd:stage,timeoutMs:remaining,env});
     row.exitCode=raw.exitCode;
     row.timedOut=raw.timedOut===true;

@@ -1,10 +1,9 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { digestCanonicalV1 } from './canonical-json-v1.mjs';
 import { generateBuildSbomV1 } from './sbom-v1.mjs';
 
-const SKIP = new Set(['.git','node_modules','artifacts','cache','out','dist','build','.audit-hermetic-build','.audit-slither-export','.deep-assurance-work','.deep-assurance-work-v2']);
+import { collectAdmittedInventoryV1 } from './phase0-compiled-source-resolve-v1.mjs';
+export { listAdmittedSourcesV1 } from './phase0-compiled-source-resolve-v1.mjs';
 const sha256 = (v) => createHash('sha256').update(v).digest('hex');
 const clone = (v) => v === undefined ? undefined : structuredClone(v);
 const pad = (n,w=3) => String(n).padStart(w,'0');
@@ -59,24 +58,6 @@ function containsAstCallExpression(value){
   walk(value,node=>{if(node.nodeType==='FunctionCall'||node.nodeType==='NewExpression')found=true;});
   return found;
 }
-async function sources(projectRoot) {
-  const out=[];
-  async function scan(dir) {
-    for (const e of await fs.readdir(dir,{withFileTypes:true})) {
-      if (SKIP.has(e.name) || e.name.startsWith('artifacts')) continue;
-      const full=path.join(dir,e.name);
-      if (e.isDirectory()) await scan(full);
-      else if (e.isFile() && (e.name.endsWith('.sol') || e.name.endsWith('.vy'))) {
-        const bytes=await fs.readFile(full);
-        out.push({path:path.relative(projectRoot,full).split(path.sep).join('/'),language:e.name.endsWith('.vy')?'VYPER':'SOLIDITY',sha256:sha256(bytes),bytes:bytes.length,content:bytes.toString('utf8')});
-      }
-    }
-  }
-  await scan(projectRoot);
-  out.sort((a,b)=>a.path.localeCompare(b.path));
-  return out.map((x,i)=>({...x,sourceId:`SRC-${pad(i+1)}`}));
-}
-export const listAdmittedSourcesV1 = sources;
 function astIndex(sourceAsts, byPath, compilationUnits=[]) {
   const nodes=new Map(), contracts=new Map(), functions=new Map();
   const units=(Array.isArray(compilationUnits)&&compilationUnits.length)
@@ -109,11 +90,12 @@ function astIndex(sourceAsts, byPath, compilationUnits=[]) {
 }
 function modifierName(m) { return m?.modifierName?.name ?? m?.modifierName?.namePath ?? m?.modifierName?.memberName ?? 'UNKNOWN_MODIFIER'; }
 
-export async function generateSourceIntelligenceTechnicalBundleV1({projectRoot,request,build,analysis={}}={}) {
+export async function generateSourceIntelligenceTechnicalBundleV1({projectRoot,request,build,analysis={},admittedInventory=null,sharedSbom=null}={}) {
   if (!projectRoot || !request?.source || !request?.configuration) throw new TypeError('projectRoot and request are required');
   if (!build || build.status !== 'completed') throw new Error('accepted completed build is required');
 
-  const raw=await sources(projectRoot);
+  const inventory=admittedInventory??await collectAdmittedInventoryV1(projectRoot);
+  const raw=inventory.sources;
   if (!raw.length) throw new Error('no admitted Solidity/Vyper source files found');
   const byPath=new Map(raw.map(x=>[x.path,x]));
   const sourceFiles=raw.map(({content,...x})=>({...x,scopeStatus:'IN_SCOPE_ADMITTED_SOURCE',basis:'EXACT_ADMITTED_CHECKOUT_OR_ARCHIVE'}));
@@ -385,7 +367,7 @@ export async function generateSourceIntelligenceTechnicalBundleV1({projectRoot,r
   const buildCore={system:build.system??null,compilers:build.compilerProfiles?.length?clone(build.compilerProfiles):clone(request.configuration.compilers??[]),optimizer:clone(request.configuration.optimizer??null),evmVersion:request.configuration.evmVersion??null,
     viaIR:request.configuration.viaIR===true,compilationUnitCount:build.compilationUnits?.length??1,sourceFiles:sourceFiles.map(({path,language,sha256})=>({path,language,sha256})),
     artifacts:compilerArtifacts.map(({qualifiedName,abiDigestSha256,creationBytecodeDigestSha256,deployedBytecodeDigestSha256})=>({qualifiedName,abiDigestSha256,creationBytecodeDigestSha256,deployedBytecodeDigestSha256}))};
-  const sbom=await generateBuildSbomV1({projectRoot,request,build:{compilerDescriptors:clone(request.configuration.compilers??[]),optimizer:clone(request.configuration.optimizer??null),evmVersion:request.configuration.evmVersion??null,viaIR:request.configuration.viaIR===true,sourceCommit:request.source.commit,artifacts:clone(build.artifacts??[])}});
+  const sbom=sharedSbom??await generateBuildSbomV1({projectRoot,request,build:{compilerDescriptors:clone(request.configuration.compilers??[]),optimizer:clone(request.configuration.optimizer??null),evmVersion:request.configuration.evmVersion??null,viaIR:request.configuration.viaIR===true,sourceCommit:request.source.commit,artifacts:clone(build.artifacts??[])},admittedInventory:inventory});
   const slither=analysis.slither??null, detectors=Array.isArray(slither?.detectors)?slither.detectors:[];
   const wake=analysis.wake??null, wakeDetectors=Array.isArray(wake?.detectors)?wake.detectors:[];
   const mythril=analysis.mythril??null, mythrilDetectors=Array.isArray(mythril?.detectors)?mythril.detectors:[];
@@ -427,7 +409,7 @@ export async function generateSourceIntelligenceTechnicalBundleV1({projectRoot,r
         check:d?.title??d?.swc_id??'UNNAMED_SYMBOLIC_CANDIDATE',impact:d?.severity??null,
         swcId:d?.swc_id??null,qualifiedName:d?.qualifiedName??null,sourceName:d?.sourceName??null,
         programCounter:d?.address??null,status:'NEUTRAL_ANALYZER_CANDIDATE'})),
-      limitation:mythril&&['COMPLETED','NOT_APPLICABLE'].includes(mythril.componentStatus)
+      limitation:mythril&&['COMPLETED','NOT_APPLICABLE','UNSUPPORTED_EVM_TARGET'].includes(mythril.componentStatus)
         ?(mythril?.limitations??[]):[`MYTHRIL_${String(mythril?.status??'UNAVAILABLE').toUpperCase()}`]},
       wake:{status:wake?.status??'UNAVAILABLE',componentStatus:wake?.componentStatus??'MISSING',version:wake?.version??null,rawEvidenceRef:'WAKE_v1.json',
       candidateCount:wakeDetectors.length,solidityUnitCount:wake?.solidityUnitCount??null,

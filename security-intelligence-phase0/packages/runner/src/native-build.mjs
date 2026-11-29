@@ -166,6 +166,7 @@ async function listBuildInfo(projectRoot, fsApi = fs) {
     let compilerInputSha256 = null;
     let compilerOutputSha256 = null;
     let sourceNames = [];
+    let sourceContents = {};
     let artifactQualifiedNames = [];
     try {
       const parsed = JSON.parse(await fsApi.readFile(absolute, 'utf8'));
@@ -175,6 +176,7 @@ async function listBuildInfo(projectRoot, fsApi = fs) {
       compilerInputSha256 = parsed?.input ? createHash('sha256').update(JSON.stringify(parsed.input)).digest('hex') : null;
       compilerOutputSha256 = parsed?.output ? createHash('sha256').update(JSON.stringify(parsed.output)).digest('hex') : null;
       sourceNames = Object.keys(parsed?.input?.sources ?? {}).sort();
+      sourceContents=Object.fromEntries(sourceNames.map(name=>[name,parsed.input.sources[name]?.content??null]));
       artifactQualifiedNames = Object.entries(parsed?.output?.contracts ?? {}).flatMap(([sourceName,contracts]) =>
         Object.keys(contracts ?? {}).map(contractName=>`${sourceName}:${contractName}`)
       ).sort();
@@ -190,6 +192,7 @@ async function listBuildInfo(projectRoot, fsApi = fs) {
       compilerInputSha256,
       compilerOutputSha256,
       sourceNames,
+      sourceContents,
       artifactQualifiedNames
     });
   }
@@ -433,7 +436,7 @@ export async function compileRepoNativeHardhat({
       stdout: String(compile.stdout ?? ''),
       stderr: String(compile.stderr ?? '')
     },
-    buildInfo,
+    buildInfo:buildInfo.map(({sourceContents,...info})=>info),
     buildInfoCount: buildInfo.length,
     compilationUnits:buildInfo.map((info,index)=>({
       unitId:`hardhat-build-info-${index+1}`,
@@ -443,7 +446,7 @@ export async function compileRepoNativeHardhat({
       settings:info.settings,
       compilerInputSha256:info.compilerInputSha256,
       compilerOutputSha256:info.compilerOutputSha256,
-      sourceContents:Object.fromEntries((info.sourceNames??[]).map(name=>[name,null])),
+      sourceContents:info.sourceContents,
       // Never substitute a different compiler unit's AST, even for identical
       // source text: node/source IDs are profile-local.
       sourceAsts:perUnitAsts[index],
