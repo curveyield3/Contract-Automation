@@ -13,8 +13,11 @@ const engineSpecs=[
   ['slither','SLITHER_v1.json','/detectors'],
   ['wake','WAKE_v1.json','/detectors'],
   ['mythril','MYTHRIL_v1.json','/detectors'],
+  ['solhint','SOLHINT_v1.json','/detectors'],
   ['semgrep','../semgrep-review/SEMGREP_v1.json','/nativeReport/results']
 ];
+// User-directed candidate filter; native Solhint evidence is retained in full.
+const candidateIncluded=(engine,row)=>engine!=='solhint'||!['use-natspec','import-path-check'].includes(row?.ruleId);
 function load(file,parsed){
   try{const bytes=fs.readFileSync(file);return {data:parsed??JSON.parse(bytes),sha256:sha(bytes),state:'READABLE'};}
   catch(e){return {data:null,sha256:null,state:e.code==='ENOENT'?'MISSING':'MALFORMED'};}
@@ -102,10 +105,16 @@ export function publishFindingCorrelation(dir,request,build,source,parsed={}){
     const countMatches=reported==null?null:reported===count;
     const state=loaded.state!=='READABLE'?loaded.state:!Array.isArray(rows)?'UNSUPPORTED_LAYOUT':status==='NOT_APPLICABLE'?'NOT_APPLICABLE':String(status).includes('UNSUPPORTED')?'UNSUPPORTED':status!=='COMPLETED'||countMatches===false?'PARTIAL':count===0?'EMPTY':'COMPLETE';
     const input={engine,artifact:file,sha256:loaded.sha256,version:d?.version??null,status,state,count,reportedCount:reported??null,countMatches,provenance:identity?'VERIFIED':'UNVERIFIED',rulesRevision:d?.rulesRevision??null};
-    inputs.push(input);coverage[engine]={state,count,provenance:input.provenance,reportedCount:input.reportedCount,countMatches};
+    if(engine==='solhint'&&Array.isArray(rows)){
+      input.candidateCount=rows.filter(row=>candidateIncluded(engine,row)).length;
+      input.excludedCount=rows.length-input.candidateCount;
+      input.excludedRules=['use-natspec','import-path-check'];
+    }
+    inputs.push(input);coverage[engine]={state,count,provenance:input.provenance,reportedCount:input.reportedCount,countMatches,...(engine==='solhint'?{candidateCount:input.candidateCount??null,excludedCount:input.excludedCount??null,excludedRules:input.excludedRules??[]}: {})};
     reports.set(engine,d);
     if(!Array.isArray(rows))continue;
     rows.forEach((row,i)=>{
+      if(!candidateIncluded(engine,row))return;
       const pointer=prefix+'/'+i;
       if(engine==='slither'){
         const elements=arr(row?.elements);
@@ -121,6 +130,11 @@ export function publishFindingCorrelation(dir,request,build,source,parsed={}){
         const sd=arr(d.sourceDigests).filter(x=>x.sourceName===a.path);
         if(sd.length!==1||sd[0].sha256!==a.sourceSha256)a.binding='UNRESOLVED';
         observation(input,pointer,row,[a],{ruleId:row?.check_id,severity:row?.extra?.severity,claim:row?.extra?.message??null});
+      }else if(engine==='solhint'){
+        const a=anchor(row?.sourceName,null,null,'primary',null,{line:row?.line??null,column:row?.column??null,reportedSourceSha256:row?.sourceSha256??null});
+        // The native report supplies line/column rather than byte intervals.
+        // Preserve that location and do not fabricate a resolved byte anchor.
+        observation(input,pointer,row,[a],{ruleId:row?.ruleId??null,severity:row?.severity,claim:row?.message??null,candidateKind:row?.ruleId?'LINT_RULE_OBSERVATION':'ANALYZER_DIAGNOSTIC'});
       }else if(engine==='mythril'){
         const matches=arr(exec?.artifacts).filter(a=>a.qualifiedName===row?.qualifiedName&&a.deployedBytecodeDigestSha256===row?.runtimeBytecodeSha256&&(!row?.compilationUnitId||a.compilationUnitId===row.compilationUnitId));
         observation(input,pointer,row,[],{ruleId:row?.['swc-id']??row?.title,severity:row?.severity,claim:row?.title??null,runtime:{qualifiedName:row?.qualifiedName??null,sha256:row?.runtimeBytecodeSha256??null,pc:row?.address??null,unitId:matches.length===1?matches[0].compilationUnitId:null,locationStatus:matches.length===1?'FILE_ID_TABLE_NOT_RETAINED':'AMBIGUOUS_OR_UNBOUND_RUNTIME'}});
@@ -191,7 +205,7 @@ export function publishFindingCorrelation(dir,request,build,source,parsed={}){
     const id='group-'+d.id;
     groups.push({id,ruleVersion:rule,state:'SHADOW',members:d.members,references:d.references,decisionId:d.id});
   }
-  // All observations remain individually visible in shadow. No native report is edited.
+  // All eligible observations remain individually visible in shadow. Native reports retain excluded observations unchanged.
   const ids=new Set(observations.map(o=>o.id));
   if(ids.size!==observations.length||claims.length!==observations.length)throw Error('OBSERVATION_RECONCILIATION_FAILED');
   for(const input of inputs){
@@ -199,7 +213,7 @@ export function publishFindingCorrelation(dir,request,build,source,parsed={}){
     const prefix=engineSpecs.find(x=>x[0]===input.engine)[2];
     const expected=new Set();
     if(Array.isArray(native))native.forEach((row,i)=>{
-      expected.add(prefix+'/'+i);
+      if(candidateIncluded(input.engine,row))expected.add(prefix+'/'+i);
     });
     const actual=observations.filter(o=>o.engine===input.engine).map(o=>o.reference.pointer);
     if(actual.length!==expected.size||new Set(actual).size!==actual.length||actual.some(p=>!expected.has(p)))throw Error('NATIVE_POINTER_SET_MISMATCH:'+input.engine);
