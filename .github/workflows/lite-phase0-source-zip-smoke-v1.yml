@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: dex-native-fees-v13-compile
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   source-zip-smoke:
@@ -544,7 +544,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh api 'repos/curveyield3/Audit-Controller/contents/source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v31_header_patch.py?ref=b8912f2c0b510bc1a843838086b40d39e942ef1e' --jq .content | base64 --decode > .source-zip-smoke/v31-header-patch.py
+          gh api 'repos/curveyield3/Audit-Controller/contents/source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v31_header_patch.py?ref=b08cd1f34ac7cc6695397e3c05ee5c1b59f42e58' --jq .content | base64 --decode > .source-zip-smoke/v31-header-patch.py
           python3 .source-zip-smoke/v31-header-patch.py .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v31-workspace.sha256
           cp -a .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v31-source-snapshot
           sed -e 's/v30-workspace.sha256/v31-workspace.sha256/g' -e 's/v30-native-compatibility-evidence.json/v31-header-evidence.json/g' -e 's/V30 scoped/V31 scoped/g' .source-zip-smoke/v30-native-compatibility-qualification.mjs > .source-zip-smoke/v31-header-qualification.mjs
