@@ -1,11 +1,11 @@
 {
-    "schemaVersion": "curveyield-security-preflight-request-v1",
-    "runMode": "SOURCE_PREFLIGHT",
-    "requestId": "curveyield-dex-v33-30c4c21d8a61",
-    "source": {
-        "repository": "curveyield3/Audit-Controller",
-        "commit": "9953676dffca0ee76e4306ab8f6f7b30847a7210",
-        "archivePath": "campaigns/CurveYield_DEX_Simplified_Native_Fees_v33_source.zip",
-        "archiveSha256": "30c4c21d8a619becfd1076e77a2228f88c0f00b5fcbb83707cf4391566e3b120"
-    }
+  "schemaVersion": "curveyield-security-preflight-request-v1",
+  "runMode": "SOURCE_PREFLIGHT",
+  "requestId": "curveyield-dex-v33-30c4c21d8a61",
+  "source": {
+    "repository": "curveyield3/Audit-Controller",
+    "commit": "9953676dffca0ee76e4306ab8f6f7b30847a7210",
+    "archivePath": "campaigns/CurveYield_DEX_Simplified_Native_Fees_v33_source.zip",
+    "archiveSha256": "30c4c21d8a619becfd1076e77a2228f88c0f00b5fcbb83707cf4391566e3b120"
+  }
 }
