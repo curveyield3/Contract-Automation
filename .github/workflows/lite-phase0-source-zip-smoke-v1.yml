@@ -76,37 +76,42 @@ jobs:
         id: export_mode
         run: |
           mode="$(jq -r '.mode' .github/smoke-trigger/lite-phase0-source-zip-smoke-v1.json)"
-          if [ "$mode" = "CONFIGURABLE_BURN_V27" ]; then
+          if [ "$mode" = "VAULT_FEES_V28" ]; then
+            echo "vault_fees=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "vault_fees=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ]; then
             echo "configurable_burn=true" >> "$GITHUB_OUTPUT"
           else
             echo "configurable_burn=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ]; then
+          if [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ]; then
             echo "unified_tax=true" >> "$GITHUB_OUTPUT"
           else
             echo "unified_tax=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ]; then
+          if [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ]; then
             echo "liquidity_tax=true" >> "$GITHUB_OUTPUT"
           else
             echo "liquidity_tax=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ]; then
+          if [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ]; then
             echo "both_sides=true" >> "$GITHUB_OUTPUT"
           else
             echo "both_sides=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ]; then
+          if [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ]; then
             echo "native_hooks=true" >> "$GITHUB_OUTPUT"
           else
             echo "native_hooks=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ]; then
+          if [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ]; then
             echo "restore=true" >> "$GITHUB_OUTPUT"
           else
             echo "restore=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "EXPORT_VERIFIED_V21_SOURCE" ] || [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ]; then
+          if [ "$mode" = "EXPORT_VERIFIED_V21_SOURCE" ] || [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
@@ -481,6 +486,17 @@ jobs:
           python3 .source-zip-smoke/v27-configurable-burn-patch.py .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v27-workspace.sha256
           cp -a .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v27-source-snapshot
           gh api 'repos/curveyield3/Audit-Controller/contents/source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v27_burn_qualification.mjs?ref=f30bde8be87f66584fc8b4fd330fdbcb5724dc0e' --jq .content | base64 --decode > .source-zip-smoke/v27-burn-qualification.mjs
+      - name: Apply private V28 vault share fee changes
+        if: steps.export_mode.outputs.vault_fees == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api 'repos/curveyield3/Audit-Controller/contents/source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v28_vault_fee_patch.py?ref=77e5ee4ebe01c25c87e3b9cc19cd5e8673a50110' --jq .content | base64 --decode > .source-zip-smoke/v28-vault-fee-patch.py
+          python3 .source-zip-smoke/v28-vault-fee-patch.py .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v28-workspace.sha256
+          cp -a .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v28-source-snapshot
+          gh api 'repos/curveyield3/Audit-Controller/contents/source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v28_vault_fee_qualification.mjs?ref=3f9aa8a174ee4afe25a539c8441fc8af586169bf' --jq .content | base64 --decode > .source-zip-smoke/v28-vault-fee-qualification.mjs
       - name: Install locked compiler dependencies
         if: steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.restore == 'true'
         id: install
@@ -528,6 +544,7 @@ jobs:
           PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
           RPC_BASE: ${{ secrets.RPC_BASE2 }}
           CONFIGURABLE_BURN: ${{ steps.export_mode.outputs.configurable_burn }}
+          VAULT_FEES: ${{ steps.export_mode.outputs.vault_fees }}
         shell: bash
         run: |
           set -euo pipefail
@@ -634,6 +651,11 @@ jobs:
           cast rpc anvil_setBalance "$DEPLOYER_ADDRESS" 0x3635c9adc5dea00000 --rpc-url "$BASE_RPC_URL" >/dev/null
           export MAX_FEE_PER_GAS_WEI="$(node -e 'const f=BigInt(process.argv[1]);process.stdout.write((f*3n+10000000n).toString())' "$(cast rpc eth_gasPrice --rpc-url "$BASE_RPC_URL" | jq -er 'select(type=="string" and test("^0x[0-9a-fA-F]+$"))')")"
           npm run ops:deploy-curveyield-dex-fresh 2>&1 | tee "$GITHUB_WORKSPACE/.source-zip-smoke/compile.log"
+          if [ "$VAULT_FEES" = true ]; then
+            cp "$GITHUB_WORKSPACE/.source-zip-smoke/v28-vault-fee-qualification.mjs" ./v28-vault-fee-qualification.mjs
+            node ./v28-vault-fee-qualification.mjs 2>&1 | tee "$GITHUB_WORKSPACE/.source-zip-smoke/fork.log"
+            exit 0
+          fi
           if [ "$CONFIGURABLE_BURN" = true ]; then
             cp "$GITHUB_WORKSPACE/.source-zip-smoke/v27-burn-qualification.mjs" ./v27-burn-qualification.mjs
             node ./v27-burn-qualification.mjs 2>&1 | tee "$GITHUB_WORKSPACE/.source-zip-smoke/fork.log"
@@ -1204,19 +1226,20 @@ jobs:
           LIQUIDITY_TAX: ${{ steps.export_mode.outputs.liquidity_tax }}
           UNIFIED_TAX: ${{ steps.export_mode.outputs.unified_tax }}
           CONFIGURABLE_BURN: ${{ steps.export_mode.outputs.configurable_burn }}
+          VAULT_FEES: ${{ steps.export_mode.outputs.vault_fees }}
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import hashlib, os, pathlib, zipfile
           root = pathlib.Path(".source-project/CurveYield_DEX_Simplified_Native_Fees_v5")
-          version = "27" if os.environ["CONFIGURABLE_BURN"] == "true" else ("26" if os.environ["UNIFIED_TAX"] == "true" else ("25" if os.environ["LIQUIDITY_TAX"] == "true" else ("24" if os.environ["BOTH_SIDES"] == "true" else ("23" if os.environ["NATIVE_HOOKS"] == "true" else ("22" if os.environ["RESTORE_UPSTREAM"] == "true" else "21")))))
-          if version in ("23", "24", "25", "26", "27"): root = pathlib.Path(f".source-zip-smoke/v{version}-source-snapshot")
+          version = "28" if os.environ["VAULT_FEES"] == "true" else ("27" if os.environ["CONFIGURABLE_BURN"] == "true" else ("26" if os.environ["UNIFIED_TAX"] == "true" else ("25" if os.environ["LIQUIDITY_TAX"] == "true" else ("24" if os.environ["BOTH_SIDES"] == "true" else ("23" if os.environ["NATIVE_HOOKS"] == "true" else ("22" if os.environ["RESTORE_UPSTREAM"] == "true" else "21"))))))
+          if version in ("23", "24", "25", "26", "27", "28"): root = pathlib.Path(f".source-zip-smoke/v{version}-source-snapshot")
           prefix = f"CurveYield_DEX_Simplified_Native_Fees_v{version}/"
           out = pathlib.Path(f".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v{version}_source.zip")
-          expected = pathlib.Path(f".source-zip-smoke/v{version}-workspace.sha256").read_text().strip() if version in ("22", "23", "24", "25", "26", "27") else os.environ["V21_WORKSPACE_SHA256"]
+          expected = pathlib.Path(f".source-zip-smoke/v{version}-workspace.sha256").read_text().strip() if version in ("22", "23", "24", "25", "26", "27", "28") else os.environ["V21_WORKSPACE_SHA256"]
           files = sorted(p for p in (root / "workspace").rglob("*") if p.is_file())
-          count = 312 if version in ("24", "25", "26", "27") else 311
+          count = 312 if version in ("24", "25", "26", "27", "28") else 311
           assert len(files) == count
           with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
               for p in files:
@@ -1240,6 +1263,7 @@ jobs:
           if [ "$LIQUIDITY_TAX" = true ]; then version=25; fi
           if [ "$UNIFIED_TAX" = true ]; then version=26; fi
           if [ "$CONFIGURABLE_BURN" = true ]; then version=27; fi
+          if [ "$VAULT_FEES" = true ]; then version=28; fi
           archive=".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v${version}_source.zip"
           target="campaigns/CurveYield_DEX_Simplified_Native_Fees_v${version}_source.zip"
           ref=development/dex-simplified-native-fees-v1
@@ -1268,6 +1292,7 @@ jobs:
           GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
           RPC_BASE: ${{ secrets.RPC_BASE2 }}
           CONFIGURABLE_BURN: ${{ steps.export_mode.outputs.configurable_burn }}
+          VAULT_FEES: ${{ steps.export_mode.outputs.vault_fees }}
           PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
           SOURCE_STATUS: ${{ steps.source.outcome }}
           INSTALL_STATUS: ${{ steps.install.outcome }}
@@ -1288,15 +1313,17 @@ jobs:
               if s is None: return None
               endpoint=os.environ.get("RPC_BASE","")
               return (s.replace(endpoint,"[REDACTED_RPC_ENDPOINT]") if endpoint else s)[-150000:]
-          e=read("v27-burn-evidence.json")
-          record=dict(version=27,runId=os.environ["GITHUB_RUN_ID"],sourceStatus=os.environ["SOURCE_STATUS"],installStatus=os.environ["INSTALL_STATUS"],compileStatus=os.environ["COMPILE_STATUS"],workspaceSha256=read("v27-workspace.sha256"),forkEvidence=json.loads(e) if e else None,compileLog=log("compile.log"),forkLog=log("fork.log"))
-          (d/"v27-private-evidence.json").write_text(json.dumps(record,indent=2)+"\n")
+          version=28 if os.environ.get("VAULT_FEES")=="true" else 27
+          e=read("v28-vault-fee-evidence.json" if version==28 else "v27-burn-evidence.json")
+          record=dict(version=version,runId=os.environ["GITHUB_RUN_ID"],sourceStatus=os.environ["SOURCE_STATUS"],installStatus=os.environ["INSTALL_STATUS"],compileStatus=os.environ["COMPILE_STATUS"],workspaceSha256=read(f"v{version}-workspace.sha256"),forkEvidence=json.loads(e) if e else None,compileLog=log("compile.log"),forkLog=log("fork.log"))
+          (d/"current-private-evidence.json").write_text(json.dumps(record,indent=2)+"\n")
           PY
             target="source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v27_burn_evidence_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}.json"
-            base64 -w0 .source-zip-smoke/v27-private-evidence.json > .source-zip-smoke/evidence.b64
-            jq -n --arg branch "development/dex-simplified-native-fees-v1" --arg msg "Record DEX V27 scoped burn qualification evidence" --rawfile content .source-zip-smoke/evidence.b64 '{branch:$branch,message:$msg,content:$content}' > .source-zip-smoke/upload.json
+            if [ "$VAULT_FEES" = true ]; then target="source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v28_vault_fee_evidence_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}.json"; fi
+            base64 -w0 .source-zip-smoke/current-private-evidence.json > .source-zip-smoke/evidence.b64
+            jq -n --arg branch "development/dex-simplified-native-fees-v1" --arg msg "Record DEX scoped qualification evidence" --rawfile content .source-zip-smoke/evidence.b64 '{branch:$branch,message:$msg,content:$content}' > .source-zip-smoke/upload.json
             gh api --method PUT "repos/curveyield3/Audit-Controller/contents/$target" --input .source-zip-smoke/upload.json --silent
-            echo "Private V27 evidence recorded."
+            echo "Private scoped qualification evidence recorded."
             exit 0
           fi
           python3 - <<'PY'
