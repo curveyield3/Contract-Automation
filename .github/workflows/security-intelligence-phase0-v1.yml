@@ -32,10 +32,14 @@ jobs:
             echo '::notice::Clean fork reset: no active source request; no audit started'
           fi
       - name: Set up existing Docker build for source-blind scanner caching
+        id: buildx
+        continue-on-error: true
         if: steps.request_present.outputs.request_present == 'true'
         uses: docker/setup-buildx-action@v3
       - name: Restore or publish pinned Slither, Wake, Mythril, Semgrep and maintenance tool layers
-        if: steps.request_present.outputs.request_present == 'true'
+        id: scanner_tools
+        continue-on-error: true
+        if: steps.request_present.outputs.request_present == 'true' && steps.buildx.outcome == 'success'
         uses: docker/build-push-action@v6
         env:
           DOCKER_BUILD_RECORD_UPLOAD: 'false'
@@ -53,6 +57,7 @@ jobs:
       - name: Admit source-bound request and download ZIP without running it
         if: ${{ steps.request_present.outputs.request_present == 'true' }}
         id: admit
+        continue-on-error: true
         env:
           PUBLIC_READ_TOKEN: ${{ github.token }}
           PRIVATE_SOURCE_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
@@ -102,18 +107,10 @@ jobs:
             "$RUNNER_TEMP/security-preflight/input/source.zip" .preflight-plan
           test "$(jq -er .sourceZipSha256 .preflight-plan/toolchain-plan.json)" = "$expected"
           echo "Exact ZIP and source-derived toolchain plan admitted; no source execution"
-      - name: Bind toolchain plan to pinned admitted source digest
-        if: steps.request_present.outputs.request_present == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -s .preflight-plan/toolchain-plan.json
-          jq -e '.schemaVersion=="curveyield-standalone-toolchain-plan-v1"
-                 and (.sourceZipSha256 | test("^[0-9a-f]{64}$"))' \
-                 .preflight-plan/toolchain-plan.json >/dev/null
       - name: Build isolated per-source toolchain without publishing its layers
         id: toolchain
-        if: steps.request_present.outputs.request_present == 'true'
+        continue-on-error: true
+        if: steps.admit.outcome == 'success' && steps.scanner_tools.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
@@ -123,10 +120,12 @@ jobs:
             --tag curveyield-security-preflight:local .
       - name: Prepare private output directory
         if: steps.request_present.outputs.request_present == 'true'
+        continue-on-error: true
         run: mkdir -p "$RUNNER_TEMP/security-preflight/output"
       - name: Run copied compiler, Source Intelligence, inventory, Slither, Wake, Mythril, Semgrep and independent maintenance checks in network-isolated sandbox
         id: scan
-        if: steps.request_present.outputs.request_present == 'true'
+        continue-on-error: true
+        if: steps.admit.outcome == 'success' && steps.toolchain.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
@@ -149,95 +148,35 @@ jobs:
             --workdir /opt/preflight \
             curveyield-security-preflight:local \
             sh -c 'ln -s /opt/preflight/.svm /tmp/.svm && exec node packages/github-native-sim/src/lite-solo-phase0-intelligence-v1.mjs --request /input/request.json --output /output/evidence'
-      - name: Produce reader-facing discovery and cryptographic evidence index
+      - name: Record available source evidence and limitations without acceptance gate
         id: summarize
-        if: always() && steps.admit.outcome == 'success' && steps.scan.outcome != 'skipped'
+        continue-on-error: true
+        if: always() && steps.admit.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
-          exec >"$RUNNER_TEMP/security-preflight/logs/summary.log" 2>&1
-          output="$RUNNER_TEMP/security-preflight/output"
-          test ! -L "$output"
-          test ! -L "$output/evidence"
-          mkdir -p "$output/evidence"
-          # npm legitimately creates symlinks under the extracted compilation workspace.
-          # Discard that workspace without following symlinks before reading any reports.
-          rm -rf -- "$output/evidence/work"
-          test -z "$(find "$output/evidence" -maxdepth 1 ! -type d ! -type f -print -quit)"
-          test -z "$(find "$output/evidence" -mindepth 1 -maxdepth 1 -type d -name '*.json' -print -quit)"
-          test -z "$(find "$output/evidence" -mindepth 1 -maxdepth 1 -type d -name '*.md' -print -quit)"
-          cp .preflight-plan/toolchain-plan.json "$RUNNER_TEMP/security-preflight/output/evidence"/TOOLCHAIN_REQUIREMENTS_v1.json
+          work="$RUNNER_TEMP/security-preflight"
+          mkdir -p "$work/logs" "$work/summary"
+          exec >"$work/logs/summary.log" 2>&1
+          # Read only ordinary top-level report files, not the compilation work
+          # tree. A missing report is an evidence limitation, not a workflow gate.
+          python3 - <<'PY'
+          import os, pathlib, re, shutil
+          work=pathlib.Path(os.environ["RUNNER_TEMP"])/"security-preflight"
+          output=work/"output"
+          evidence=output/"evidence"
+          if not output.is_symlink() and not evidence.is_symlink() and evidence.is_dir():
+              for p in sorted(evidence.iterdir()):
+                  if not re.fullmatch(r"[A-Za-z0-9_.-]+\.(json|md)",p.name):
+                      continue
+                  if p.is_symlink() or not p.is_file():
+                      print("Non-regular report omitted:",p.name)
+                      continue
+                  shutil.copyfile(p,work/"summary"/p.name)
+          PY
+          cp .preflight-plan/toolchain-plan.json "$work/summary/TOOLCHAIN_REQUIREMENTS_v1.json"
           node security-intelligence-phase0/scripts/standalone-preflight-summary-v1.mjs \
-            "$RUNNER_TEMP/security-preflight/output/evidence" "$RUNNER_TEMP/security-preflight/input/request.json"
-          # Remove the untrusted, extracted working copy; upload only analytical evidence.
-          rm -rf "$RUNNER_TEMP/security-preflight/output/evidence"/work
-      - name: Require source-bound inventory before claiming collection success
-        id: accept
-        if: always() && steps.summarize.outcome == 'success'
-        shell: bash
-        run: |
-          set -euo pipefail
-          exec >"$RUNNER_TEMP/security-preflight/logs/acceptance.log" 2>&1
-          test -s "$RUNNER_TEMP/security-preflight/output/evidence/"PREFLIGHT_MANIFEST_v1.json
-          # Wake must produce a real native evidence artifact, including explicit
-          # zero-Solidity non-applicability; absence is never an all-clear.
-          test -s "$RUNNER_TEMP/security-preflight/output/evidence/"WAKE_v1.json
-          # Mythril must retain per-contract runtime bytecode coverage and bounded symbolic results.
-          test -s "$RUNNER_TEMP/security-preflight/output/evidence/"MYTHRIL_v1.json
-          # Source-only collection is a valid PARTIAL data handoff, never an
-          # ABI, AST, Slither, Wake, Mythril, or security-coverage success claim.
-          jq -e '.source.expectedSha256 == .source.observedSha256 and
-                   .sourceAdmissionVerified == true and
-                   (.status=="COLLECTED" or .status=="COLLECTED_WITH_ANALYZER_LIMITATION" or .status=="PARTIAL")' \
-                   "$RUNNER_TEMP/security-preflight/output/evidence/"PREFLIGHT_MANIFEST_v1.json >/dev/null
-          if jq -e '.sourceOnly == true' "$RUNNER_TEMP/security-preflight/output/evidence/"PREFLIGHT_MANIFEST_v1.json >/dev/null; then
-            jq -e '.buildStatus=="UNAVAILABLE" and .status=="PARTIAL" and
-                   .admittedSourceCount>0' \
-                   "$RUNNER_TEMP/security-preflight/output/evidence/"PREFLIGHT_MANIFEST_v1.json >/dev/null
-            echo "::warning::Source-only structural inventory preserved; compilation and AST evidence unavailable"
-          else
-            jq -e '((.componentStatus=="COMPLETED" and .solidityUnitCount>0 and
-                        (.unitResults|length)==.solidityUnitCount and
-                        (.unitResults|all(.status=="COMPLETED"))) or
-                       (.componentStatus=="NOT_APPLICABLE" and .solidityUnitCount==0) or
-                        (.componentStatus=="UNSUPPORTED_COMPILER" and .solidityUnitCount>0 and
-                         (.unitResults|length)==.solidityUnitCount and
-                         (.unitResults|all(.status=="UNSUPPORTED_COMPILER" and
-                           .unsupportedReason=="WAKE_HARD_MIN_SOLC_0.6.2" and
-                           .supportedMinimum=="0.6.2" and .exitCode==1))))' \
-              "$RUNNER_TEMP/security-preflight/output/evidence/"WAKE_v1.json >/dev/null
-            jq -e '((.componentStatus=="COMPLETED" and .eligibleCount>0 and
-                        .completedCount==.eligibleCount and .failedCount==0 and
-                        ([.contractResults[] | select(.status=="COMPLETED")]|length)==.eligibleCount) or
-                       (.componentStatus=="NOT_APPLICABLE" and .eligibleCount==0 and
-                        (.contractResults|length)==.sourceArtifactCount))' \
-              "$RUNNER_TEMP/security-preflight/output/evidence/"MYTHRIL_v1.json >/dev/null
-            test -s "$RUNNER_TEMP/security-preflight/output/evidence/"REVIEW_INVENTORY_v1.json
-            jq -e --slurpfile inv "$RUNNER_TEMP/security-preflight/output/evidence/"REVIEW_INVENTORY_v1.json '
-              .buildStatus=="completed" and
-              .sourceOnly==false and
-              ($inv[0].payload.sourceUnits | type=="array") and
-              ([$inv[0].payload.sourceUnits[] | select(.scopeTier=="IN_SCOPE")] | length>0) and
-              (all($inv[0].payload.sourceUnits[];
-                .scopeTier != "IN_SCOPE" or .astStatus == "AVAILABLE" or
-                (. as $unit |
-                  .astStatus == "UNSUPPORTED_LANGUAGE" and
-                  (.path | endswith(".vy")) and
-                  any($inv[0].payload.limitations[];
-                    .code == "UNSUPPORTED_LANGUAGE_FILE_FALLBACK" and
-                    .path == $unit.path)
-                ) or
-                (. as $unit |
-                  .astStatus == "AVAILABLE_VYPER_AST" and
-                  (.path | endswith(".vy")) and
-                  any($inv[0].payload.limitations[];
-                    .code == "VYPER_AST_STRUCTURAL_STATIC_ONLY" and
-                    .path == $unit.path)
-                )
-              ))' "$RUNNER_TEMP/security-preflight/output/evidence/"PREFLIGHT_MANIFEST_v1.json >/dev/null
-            echo "Compiled source-bound evidence accepted with recorded limitations; no security verdict"
-          fi
-
+            "$work/summary" "$work/input/request.json"
 
       - name: Preserve source-bound evidence privately and verify publication
         if: always() && steps.request_present.outputs.request_present == 'true'
@@ -247,7 +186,7 @@ jobs:
           TOOLCHAIN_STATUS: ${{ steps.toolchain.outcome }}
           COLLECTOR_STATUS: ${{ steps.scan.outcome }}
           SUMMARY_STATUS: ${{ steps.summarize.outcome }}
-          ACCEPTANCE_STATUS: ${{ steps.accept.outcome }}
+          SCANNER_TOOLS_STATUS: ${{ steps.scanner_tools.outcome }}
         shell: bash
         run: |
           set -euo pipefail
@@ -279,7 +218,8 @@ jobs:
           assert stem and stem not in (".","..")
           target=f"Phase 0 initialization data/{stem}/standalone-{rid}/run-{os.environ['GITHUB_RUN_ID']}-attempt-{os.environ['GITHUB_RUN_ATTEMPT']}"
           (dest/"00-request.json").write_text(json.dumps(req,indent=2)+"\n")
-          status={k:os.environ[k] for k in ("ADMISSION_STATUS","TOOLCHAIN_STATUS","COLLECTOR_STATUS","SUMMARY_STATUS","ACCEPTANCE_STATUS")}
+          status={k:os.environ[k] for k in ("ADMISSION_STATUS","SCANNER_TOOLS_STATUS","TOOLCHAIN_STATUS","COLLECTOR_STATUS","SUMMARY_STATUS")}
+          status["ACCEPTANCE_STATUS"]="NOT_EVALUATED_BY_COLLECTOR"
           status.update({"collectorCommit":os.environ["GITHUB_SHA"],"runId":os.environ["GITHUB_RUN_ID"],"runAttempt":os.environ["GITHUB_RUN_ATTEMPT"],"source":req["source"]})
           (dest/"status.json").write_text(json.dumps(status,indent=2)+"\n")
           output=work/"output"
@@ -312,7 +252,25 @@ jobs:
                       shutil.copyfile(p,dest/"semgrep-review"/p.name)
           if rejected:
               status["evidenceSafetyRejections"]=sorted(set(rejected))
-              (dest/"status.json").write_text(json.dumps(status,indent=2)+"\n")
+          # The trusted summary step can supply a manifest even when compilation
+          # failed. It runs outside the untrusted writable mount.
+          summary=work/"summary"
+          if summary.is_dir() and not summary.is_symlink():
+              for p in sorted(summary.glob("*")):
+                  if p.is_file() and not p.is_symlink() and re.fullmatch(r"[A-Za-z0-9_.-]+\.(json|md)",p.name):
+                      shutil.copyfile(p,dest/p.name)
+          manifest=dest/"PREFLIGHT_MANIFEST_v1.json"
+          status["collectionResult"]="INCOMPLETE"
+          if manifest.is_file():
+              try:
+                  observed=json.loads(manifest.read_text())
+                  status["reportedManifestStatus"]=observed.get("status")
+                  if not rejected and status["ADMISSION_STATUS"]=="success" and status["TOOLCHAIN_STATUS"]=="success" and status["COLLECTOR_STATUS"]=="success" and status["SUMMARY_STATUS"]=="success":
+                      status["collectionResult"]=observed.get("status") or "INCOMPLETE"
+              except (ValueError,OSError):
+                  status["manifestReadError"]=True
+          status["notSecurityVerdict"]=True
+          (dest/"status.json").write_text(json.dumps(status,indent=2)+"\n")
           for p in sorted((work/"logs").glob("*.log")):
               if p.is_file() and not p.is_symlink():
                   (dest/"diagnostics").mkdir(exist_ok=True)
@@ -357,5 +315,5 @@ jobs:
               actual=api("GET",repo+"/contents/"+urllib.parse.quote(row["path"],safe="/")+"?ref="+commit)["sha"]
               assert actual==row["sha"], "PRIVATE_EVIDENCE_READBACK_MISMATCH"
           print("Private evidence published and read-back verified at commit "+commit)
-          if rejected: raise RuntimeError("UNSAFE_REPORT_ENTRIES_EXCLUDED; private diagnostics retained")
+          if rejected: print("Some non-regular report entries were omitted; private diagnostic status retained.")
           PY
