@@ -24,6 +24,7 @@ jobs:
           set -euo pipefail
           mkdir -p .omni-v8-contracts .omni-v8-build
           git clone -q --depth 1 --branch ethereum-omniadapter-v8-compatibility-v1 https://github.com/curveyield3/Smart-Contracts.git .omni-v8-owned-repo
+          git -C .omni-v8-owned-repo checkout -q 877284e4b7690687de9a82f65bb9c8ea0ae02a62
           cp .omni-v8-owned-repo/OmniAdapter/contracts/CurveYieldOmniAdapterV8.sol .omni-v8-contracts/CurveYieldOmniAdapterV8.sol
           git clone -q --filter=blob:none --no-checkout https://github.com/morpho-org/vault-v2.git .omni-v8-upstream
           git -C .omni-v8-upstream checkout -q 05e440d68b03127b8c62e472f45c3785e5e4d944
@@ -57,6 +58,16 @@ jobs:
               size=(len(blob['deployedBytecode']['object'])-2)//2
               print('RUNTIME_BYTES',name,size)
               assert size<=24576,(name,size)
+              if name == 'CurveYieldOmniAdapterDeployerV8':
+                  import hashlib
+                  code=blob['bytecode']['object'].removeprefix('0x')
+                  assert len(code)//2+64<=49152
+                  print('DEPLOYER_CREATION_SHA256='+hashlib.sha256(bytes.fromhex(code)).hexdigest())
+                  print('DEPLOYER_CREATION_BYTES='+str(len(code)//2))
+                  for i in range(0,len(code),4000): print(f'DEPLOYER_PART_{i//4000:02d}='+code[i:i+4000])
+                  meta=blob['metadata']
+                  if isinstance(meta,str): meta=json.loads(meta)
+                  print('DEPLOYER_METADATA='+json.dumps(meta,separators=(',',':')))
           PY
       - name: Test all supported adapter modes against official Morpho Vault V2
         if: ${{ !contains(github.event.head_commit.message, '[compile-only]') }}
