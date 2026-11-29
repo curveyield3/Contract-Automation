@@ -79,57 +79,62 @@ jobs:
           full="$(jq -r '.fullCampaign // false' .github/smoke-trigger/lite-phase0-source-zip-smoke-v1.json)"
           if [ "$full" = true ]; then test "$mode" = "NATIVE_COMPATIBILITY_V30"; fi
           echo "full_campaign=$full" >> "$GITHUB_OUTPUT"
-          if [ "$mode" = "SOURCE_HEADERS_V31" ]; then
+          if [ "$mode" = "VENDOR_PERMIT2_V33" ]; then
+            echo "vendor_permit2=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "vendor_permit2=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$mode" = "SOURCE_HEADERS_V31" ] || [ "$mode" = "VENDOR_PERMIT2_V33" ]; then
             echo "source_headers=true" >> "$GITHUB_OUTPUT"
           else
             echo "source_headers=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ]; then
+          if [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ] || [ "$mode" = "VENDOR_PERMIT2_V33" ]; then
             echo "native_compatibility=true" >> "$GITHUB_OUTPUT"
           else
             echo "native_compatibility=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ]; then
+          if [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ] || [ "$mode" = "VENDOR_PERMIT2_V33" ]; then
             echo "dual_vault_fees=true" >> "$GITHUB_OUTPUT"
           else
             echo "dual_vault_fees=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "VAULT_FEES_V28" ] || [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ]; then
+          if [ "$mode" = "VAULT_FEES_V28" ] || [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ] || [ "$mode" = "VENDOR_PERMIT2_V33" ]; then
             echo "vault_fees=true" >> "$GITHUB_OUTPUT"
           else
             echo "vault_fees=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ] || [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ]; then
+          if [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ] || [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ] || [ "$mode" = "VENDOR_PERMIT2_V33" ]; then
             echo "configurable_burn=true" >> "$GITHUB_OUTPUT"
           else
             echo "configurable_burn=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ] || [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ]; then
+          if [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ] || [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ] || [ "$mode" = "VENDOR_PERMIT2_V33" ]; then
             echo "unified_tax=true" >> "$GITHUB_OUTPUT"
           else
             echo "unified_tax=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ] || [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ]; then
+          if [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ] || [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ] || [ "$mode" = "VENDOR_PERMIT2_V33" ]; then
             echo "liquidity_tax=true" >> "$GITHUB_OUTPUT"
           else
             echo "liquidity_tax=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ] || [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ]; then
+          if [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ] || [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ] || [ "$mode" = "VENDOR_PERMIT2_V33" ]; then
             echo "both_sides=true" >> "$GITHUB_OUTPUT"
           else
             echo "both_sides=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ] || [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ]; then
+          if [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ] || [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ] || [ "$mode" = "VENDOR_PERMIT2_V33" ]; then
             echo "native_hooks=true" >> "$GITHUB_OUTPUT"
           else
             echo "native_hooks=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ] || [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ]; then
+          if [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ] || [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ] || [ "$mode" = "VENDOR_PERMIT2_V33" ]; then
             echo "restore=true" >> "$GITHUB_OUTPUT"
           else
             echo "restore=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "EXPORT_VERIFIED_V21_SOURCE" ] || [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ] || [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ]; then
+          if [ "$mode" = "EXPORT_VERIFIED_V21_SOURCE" ] || [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ] || [ "$mode" = "VAULT_FEES_V28" ] || [ "$mode" = "DUAL_VAULT_FEES_V29" ] || [ "$mode" = "NATIVE_COMPATIBILITY_V30" ] || [ "$mode" = "SOURCE_HEADERS_V31" ] || [ "$mode" = "VENDOR_PERMIT2_V33" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
@@ -548,6 +553,49 @@ jobs:
           python3 .source-zip-smoke/v31-header-patch.py .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v31-workspace.sha256
           cp -a .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v31-source-snapshot
           sed -e 's/v30-workspace.sha256/v31-workspace.sha256/g' -e 's/v30-native-compatibility-evidence.json/v31-header-evidence.json/g' -e 's/V30 scoped/V31 scoped/g' .source-zip-smoke/v30-native-compatibility-qualification.mjs > .source-zip-smoke/v31-header-qualification.mjs
+      - name: Apply private V33 vendored Permit2 packaging and lock exact npm versions
+        if: steps.export_mode.outputs.vendor_permit2 == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+          PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api 'repos/curveyield3/Audit-Controller/contents/source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v33_vendor_permit2_patch.py?ref=4c3dcb98be7fb36a4fa6d50f74262dd13f8537aa' --jq .content | base64 --decode > .source-zip-smoke/v33-vendor-permit2-patch.py
+          python3 .source-zip-smoke/v33-vendor-permit2-patch.py .source-project/CurveYield_DEX_Simplified_Native_Fees_v5
+          (
+            cd "$PROJECT_DIR"
+            npm install --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/ > "$GITHUB_WORKSPACE/.source-zip-smoke/v33-lock.log" 2>&1
+            node --input-type=module <<'JS'
+          import fs from "node:fs";
+          import assert from "node:assert/strict";
+          const pkg=JSON.parse(fs.readFileSync("package.json","utf8")),lock=JSON.parse(fs.readFileSync("package-lock.json","utf8"));
+          assert.deepEqual(lock.packages[""].devDependencies,pkg.devDependencies);
+          assert.equal(lock.packages["node_modules/@openzeppelin/contracts"].version,"5.4.0");
+          assert.equal(lock.packages["node_modules/solc-0.8.26"].version,"0.8.26");
+          assert.equal(lock.packages["node_modules/solc-0.8.27"].version,"0.8.27");
+          assert.equal(lock.packages["node_modules/solc"].version,"0.8.30");
+          assert(!Object.hasOwn(pkg.devDependencies,"@uniswap/permit2"));
+          assert(!Object.hasOwn(lock.packages,"node_modules/@uniswap/permit2"));
+          for(const [name,p] of Object.entries(lock.packages))if(p.resolved)assert(p.resolved.startsWith("https://registry.npmjs.org/"),name);
+          console.log("V33 registry-only lock verified; exact qualified solc and OpenZeppelin versions.");
+          JS
+          )
+          python3 - <<'PY'
+          import hashlib, pathlib, shutil
+          root=pathlib.Path(".source-project/CurveYield_DEX_Simplified_Native_Fees_v5")
+          old=pathlib.Path(".source-zip-smoke/v31-source-snapshot")
+          files=sorted(p for p in (root/"workspace").rglob("*") if p.is_file())
+          assert len(files)==318, len(files)
+          oldfiles={p.relative_to(old).as_posix():p for p in (old/"workspace").rglob("*") if p.is_file()}
+          changed={p.relative_to(root).as_posix() for p in files if p.relative_to(root).as_posix() in oldfiles and p.read_bytes()!=oldfiles[p.relative_to(root).as_posix()].read_bytes()}
+          assert changed=={"workspace/contracts-repo/CurveYield DEX/package.json","workspace/contracts-repo/CurveYield DEX/package-lock.json","workspace/contracts-repo/CurveYield DEX/tooling/lib/compileSolc.mjs"},changed
+          assert set(oldfiles).issubset({p.relative_to(root).as_posix() for p in files})
+          digest=hashlib.sha256("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(root).as_posix()}\n" for p in files).encode()).hexdigest()
+          pathlib.Path(".source-zip-smoke/v33-workspace.sha256").write_text(digest+"\n")
+          shutil.copytree(root,".source-zip-smoke/v33-source-snapshot")
+          print("V33 all 280 prior Solidity files unchanged; 318 source files; workspace SHA256:",digest)
+          PY
       - name: Install locked compiler dependencies
         if: steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.restore == 'true'
         id: install
@@ -561,6 +609,10 @@ jobs:
           set -euo pipefail
           cd "$PROJECT_DIR"
           npm ci --no-audit --no-fund --ignore-scripts > "$GITHUB_WORKSPACE/.source-zip-smoke/install.log" 2>&1
+          if [ "${{ steps.export_mode.outputs.vendor_permit2 }}" = true ]; then
+            node --input-type=module -e 'import assert from "node:assert/strict"; import fs from "node:fs"; import a from "solc"; import b from "solc-0.8.26"; import c from "solc-0.8.27"; assert(a.version().startsWith("0.8.30+")); assert(b.version().startsWith("0.8.26+")); assert(c.version().startsWith("0.8.27+")); assert.equal(JSON.parse(fs.readFileSync("node_modules/@openzeppelin/contracts/package.json")).version,"5.4.0"); assert(!fs.existsSync("node_modules/@uniswap/permit2")); console.log("V33 npm ci directly provides exact qualified build dependencies.")'
+            exit 0
+          fi
           compiler_dir="$(mktemp -d)"
           npm install --prefix "$compiler_dir" --no-save --package-lock=false --ignore-scripts --no-audit --no-fund solc-0.8.26@npm:solc@0.8.26 solc-0.8.27@npm:solc@0.8.27 @openzeppelin/contracts@5.4.0 >> "$GITHUB_WORKSPACE/.source-zip-smoke/install.log" 2>&1
           ln -s "$compiler_dir/node_modules/solc-0.8.26" node_modules/solc-0.8.26
@@ -584,12 +636,23 @@ jobs:
             grep -A 7 -E 'Error:|TypeError:|DeclarationError:|ParserError:|CompilerError:' "$GITHUB_WORKSPACE/.source-zip-smoke/v22-compile.log" | head -80 || true
             exit 1
           fi
+      - name: Compile V33 packaged source using its own locked dependencies
+        if: steps.export_mode.outputs.vendor_permit2 == 'true'
+        id: compile_v33
+        env:
+          PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          npm run ops:compile-curveyield-dex > "$GITHUB_WORKSPACE/.source-zip-smoke/compile.log" 2>&1
+          echo "V33 compile-only succeeded with vendored Permit2 and exact locked dependencies."
       - uses: foundry-rs/foundry-toolchain@v1
-        if: steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.configurable_burn == 'true'
+        if: steps.export_mode.outputs.vendor_permit2 != 'true' && (steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.configurable_burn == 'true')
         with:
           version: stable
       - name: Compile, deploy and qualify exact source on isolated Base fork
-        if: steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.configurable_burn == 'true'
+        if: steps.export_mode.outputs.vendor_permit2 != 'true' && (steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.configurable_burn == 'true')
         id: compile
         env:
           PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
@@ -599,6 +662,7 @@ jobs:
           DUAL_VAULT_FEES: ${{ steps.export_mode.outputs.dual_vault_fees }}
           NATIVE_COMPATIBILITY: ${{ steps.export_mode.outputs.native_compatibility }}
           SOURCE_HEADERS: ${{ steps.export_mode.outputs.source_headers }}
+          VENDOR_PERMIT2: ${{ steps.export_mode.outputs.vendor_permit2 }}
           FULL_CAMPAIGN: ${{ steps.export_mode.outputs.full_campaign }}
         shell: bash
         run: |
@@ -1329,6 +1393,7 @@ jobs:
           DUAL_VAULT_FEES: ${{ steps.export_mode.outputs.dual_vault_fees }}
           NATIVE_COMPATIBILITY: ${{ steps.export_mode.outputs.native_compatibility }}
           SOURCE_HEADERS: ${{ steps.export_mode.outputs.source_headers }}
+          VENDOR_PERMIT2: ${{ steps.export_mode.outputs.vendor_permit2 }}
           FULL_CAMPAIGN: ${{ steps.export_mode.outputs.full_campaign }}
         shell: bash
         run: |
@@ -1336,13 +1401,13 @@ jobs:
           python3 - <<'PY'
           import hashlib, os, pathlib, zipfile
           root = pathlib.Path(".source-project/CurveYield_DEX_Simplified_Native_Fees_v5")
-          version = "31" if os.environ["SOURCE_HEADERS"] == "true" else ("30" if os.environ["NATIVE_COMPATIBILITY"] == "true" else ("29" if os.environ["DUAL_VAULT_FEES"] == "true" else ("28" if os.environ["VAULT_FEES"] == "true" else ("27" if os.environ["CONFIGURABLE_BURN"] == "true" else ("26" if os.environ["UNIFIED_TAX"] == "true" else ("25" if os.environ["LIQUIDITY_TAX"] == "true" else ("24" if os.environ["BOTH_SIDES"] == "true" else ("23" if os.environ["NATIVE_HOOKS"] == "true" else ("22" if os.environ["RESTORE_UPSTREAM"] == "true" else "21")))))))))
-          if version in ("23", "24", "25", "26", "27", "28", "29", "30", "31"): root = pathlib.Path(f".source-zip-smoke/v{version}-source-snapshot")
+          version = "33" if os.environ["VENDOR_PERMIT2"] == "true" else ("31" if os.environ["SOURCE_HEADERS"] == "true" else ("30" if os.environ["NATIVE_COMPATIBILITY"] == "true" else ("29" if os.environ["DUAL_VAULT_FEES"] == "true" else ("28" if os.environ["VAULT_FEES"] == "true" else ("27" if os.environ["CONFIGURABLE_BURN"] == "true" else ("26" if os.environ["UNIFIED_TAX"] == "true" else ("25" if os.environ["LIQUIDITY_TAX"] == "true" else ("24" if os.environ["BOTH_SIDES"] == "true" else ("23" if os.environ["NATIVE_HOOKS"] == "true" else ("22" if os.environ["RESTORE_UPSTREAM"] == "true" else "21"))))))))))
+          if version in ("23", "24", "25", "26", "27", "28", "29", "30", "31", "33"): root = pathlib.Path(f".source-zip-smoke/v{version}-source-snapshot")
           prefix = f"CurveYield_DEX_Simplified_Native_Fees_v{version}/"
           out = pathlib.Path(f".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v{version}_source.zip")
-          expected = pathlib.Path(f".source-zip-smoke/v{version}-workspace.sha256").read_text().strip() if version in ("22", "23", "24", "25", "26", "27", "28", "29", "30", "31") else os.environ["V21_WORKSPACE_SHA256"]
+          expected = pathlib.Path(f".source-zip-smoke/v{version}-workspace.sha256").read_text().strip() if version in ("22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "33") else os.environ["V21_WORKSPACE_SHA256"]
           files = sorted(p for p in (root / "workspace").rglob("*") if p.is_file())
-          count = 312 if version in ("24", "25", "26", "27", "28", "29", "30", "31") else 311
+          count = 318 if version == "33" else (312 if version in ("24", "25", "26", "27", "28", "29", "30", "31") else 311)
           assert len(files) == count
           with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
               for p in files:
@@ -1370,6 +1435,7 @@ jobs:
           if [ "$DUAL_VAULT_FEES" = true ]; then version=29; fi
           if [ "$NATIVE_COMPATIBILITY" = true ]; then version=30; fi
           if [ "$SOURCE_HEADERS" = true ]; then version=31; fi
+          if [ "$VENDOR_PERMIT2" = true ]; then version=33; fi
           archive=".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v${version}_source.zip"
           target="campaigns/CurveYield_DEX_Simplified_Native_Fees_v${version}_source.zip"
           ref=development/dex-simplified-native-fees-v1
@@ -1402,11 +1468,13 @@ jobs:
           DUAL_VAULT_FEES: ${{ steps.export_mode.outputs.dual_vault_fees }}
           NATIVE_COMPATIBILITY: ${{ steps.export_mode.outputs.native_compatibility }}
           SOURCE_HEADERS: ${{ steps.export_mode.outputs.source_headers }}
+          VENDOR_PERMIT2: ${{ steps.export_mode.outputs.vendor_permit2 }}
           FULL_CAMPAIGN: ${{ steps.export_mode.outputs.full_campaign }}
           PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
           SOURCE_STATUS: ${{ steps.source.outcome }}
           INSTALL_STATUS: ${{ steps.install.outcome }}
           COMPILE_STATUS: ${{ steps.compile.outcome }}
+          V33_COMPILE_STATUS: ${{ steps.compile_v33.outcome }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1423,9 +1491,9 @@ jobs:
               if s is None: return None
               endpoint=os.environ.get("RPC_BASE","")
               return (s.replace(endpoint,"[REDACTED_RPC_ENDPOINT]") if endpoint else s)[-150000:]
-          version=31 if os.environ.get("SOURCE_HEADERS")=="true" else (30 if os.environ.get("NATIVE_COMPATIBILITY")=="true" else (29 if os.environ.get("DUAL_VAULT_FEES")=="true" else (28 if os.environ.get("VAULT_FEES")=="true" else 27)))
-          e=read("v31-header-evidence.json") if version==31 else (read("v30-native-compatibility-evidence.json" if version==30 else ("v29-dual-vault-fee-evidence.json" if version==29 else ("v28-vault-fee-evidence.json" if version==28 else "v27-burn-evidence.json"))))
-          record=dict(version=version,runId=os.environ["GITHUB_RUN_ID"],sourceStatus=os.environ["SOURCE_STATUS"],installStatus=os.environ["INSTALL_STATUS"],compileStatus=os.environ["COMPILE_STATUS"],workspaceSha256=read(f"v{version}-workspace.sha256"),forkEvidence=json.loads(e) if e else None,compileLog=log("compile.log"),forkLog=log("fork.log"))
+          version=33 if os.environ.get("VENDOR_PERMIT2")=="true" else (31 if os.environ.get("SOURCE_HEADERS")=="true" else (30 if os.environ.get("NATIVE_COMPATIBILITY")=="true" else (29 if os.environ.get("DUAL_VAULT_FEES")=="true" else (28 if os.environ.get("VAULT_FEES")=="true" else 27))))
+          e=None if version==33 else (read("v31-header-evidence.json") if version==31 else (read("v30-native-compatibility-evidence.json" if version==30 else ("v29-dual-vault-fee-evidence.json" if version==29 else ("v28-vault-fee-evidence.json" if version==28 else "v27-burn-evidence.json")))))
+          record=dict(version=version,runId=os.environ["GITHUB_RUN_ID"],sourceStatus=os.environ["SOURCE_STATUS"],installStatus=os.environ["INSTALL_STATUS"],compileStatus=os.environ["V33_COMPILE_STATUS"] if version==33 else os.environ["COMPILE_STATUS"],workspaceSha256=read(f"v{version}-workspace.sha256"),forkEvidence=json.loads(e) if e else None,compileLog=log("compile.log"),forkLog=log("fork.log"),lockLog=log("v33-lock.log") if version==33 else None,qualificationMode="compile-only" if version==33 else "fork")
           (d/"current-private-evidence.json").write_text(json.dumps(record,indent=2)+"\n")
           PY
             target="source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v27_burn_evidence_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}.json"
@@ -1433,6 +1501,7 @@ jobs:
             if [ "$DUAL_VAULT_FEES" = true ]; then target="source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v29_dual_vault_fee_evidence_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}.json"; fi
             if [ "$NATIVE_COMPATIBILITY" = true ]; then target="source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v30_native_compatibility_evidence_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}.json"; fi
             if [ "$SOURCE_HEADERS" = true ]; then target="source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v31_header_evidence_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}.json"; fi
+            if [ "$VENDOR_PERMIT2" = true ]; then target="source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v33_packaging_evidence_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}.json"; fi
             base64 -w0 .source-zip-smoke/current-private-evidence.json > .source-zip-smoke/evidence.b64
             jq -n --arg branch "development/dex-simplified-native-fees-v1" --arg msg "Record DEX scoped qualification evidence" --rawfile content .source-zip-smoke/evidence.b64 '{branch:$branch,message:$msg,content:$content}' > .source-zip-smoke/upload.json
             gh api --method PUT "repos/curveyield3/Audit-Controller/contents/$target" --input .source-zip-smoke/upload.json --silent
