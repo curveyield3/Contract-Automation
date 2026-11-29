@@ -11,8 +11,6 @@ import sys
 import zipfile
 from pathlib import Path, PurePosixPath
 
-SOURCE_MAX = 250 * 1024 * 1024
-READ_LIMIT = 4 * 1024 * 1024
 SRC = re.compile(r'\.(?:sol|vy)$', re.I)
 EXACT = re.compile(r'^\d+\.\d+\.\d+$')
 VERSION = re.compile(r'(?<!\d)(\d+\.\d+\.\d+)(?!\d)')
@@ -55,7 +53,6 @@ def main(source_zip, output_dir):
     output.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(source_zip) as zipf:
         entries = {}
-        total = 0
         for item in zipf.infolist():
             key = relpath(item.filename)
             if key in entries:
@@ -65,9 +62,8 @@ def main(source_zip, output_dir):
                 raise ValueError('ARCHIVE_SYMLINK_NOT_ALLOWED')
             if item.is_dir():
                 continue
-            total += item.file_size
-            if total > SOURCE_MAX or len(entries) > 10000:
-                raise ValueError('ARCHIVE_SOURCE_CAP_EXCEEDED')
+            if len(entries) > 10000:
+                raise ValueError('ARCHIVE_ENTRY_CAP_EXCEEDED')
             entries[key] = item
 
         important = {}
@@ -76,8 +72,11 @@ def main(source_zip, output_dir):
             if SRC.search(name) or base in ('foundry.toml', 'package.json', 'package-lock.json',
                                             'npm-shrinkwrap.json', 'scan-source-manifest.json') or \
                re.fullmatch(r'hardhat\.config\.(?:js|cjs|mjs|ts)', base):
-                if item.file_size <= READ_LIMIT:
-                    important[name] = zipf.read(item)
+                # Do not silently discard large recognized sources or manifests.
+                available = os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+                if item.file_size > available:
+                    raise ValueError('ARCHIVE_PLANNER_INPUT_EXCEEDS_AVAILABLE_MEMORY')
+                important[name] = zipf.read(item)
 
     sources = sorted(p for p in important if SRC.search(p))
     if not sources:
@@ -222,8 +221,10 @@ def main(source_zip, output_dir):
                          'mode': 'REGISTRY_LOCK' if safe_lock else 'EXACT_DECLARED_DEPENDENCIES',
                          'dependencyCount': len(deps)})
 
+    with open(source_zip, 'rb') as archive:
+        source_sha256 = hashlib.file_digest(archive, 'sha256').hexdigest()
     manifest = {'schemaVersion': 'curveyield-standalone-toolchain-plan-v1',
-                'sourceZipSha256': digest(Path(source_zip).read_bytes()),
+                'sourceZipSha256': source_sha256,
                 'roots': roots, 'pragmaRecords': pragmas,
                 'solidityCompilerCandidates': sorted(solc_versions),
                 'vyperCompilerVersions': sorted(vyper_versions),

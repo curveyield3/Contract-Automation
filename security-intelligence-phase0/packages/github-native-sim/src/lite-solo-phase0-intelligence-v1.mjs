@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs/promises';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import unzipper from 'unzipper';
@@ -48,13 +50,21 @@ async function extractArchive(zipPath, out){
   await fs.rm(out,{recursive:true,force:true});
   await fs.mkdir(out,{recursive:true});
   let bytes=0;
+  const capacity=await fs.statfs(out,{bigint:true});
+  const availableBytes=capacity.bavail*capacity.bsize;
+  const declaredBytes=opened.files.reduce((sum,entry)=>{
+    const size=entry.uncompressedSize ?? entry.vars?.uncompressedSize;
+    if(!Number.isSafeInteger(size)||size<0)throw new Error('invalid archive entry size');
+    return sum+BigInt(size);
+  },0n);
+  if(declaredBytes>availableBytes)throw new Error('archive extracted bytes exceed available output filesystem space');
   for(const entry of opened.files){
     if(archiveEntryIsSymlink(entry))throw new Error(`symlink archive entry forbidden: ${entry.path}`);
     const p=archiveRel(entry.path); const dest=path.join(out,...p.relative.split('/'));
     if(p.dir||entry.type==='Directory'){await fs.mkdir(dest,{recursive:true});continue;}
-    const data=await entry.buffer(); bytes+=data.length;
-    if(bytes>250*1024*1024)throw new Error('archive extracted bytes exceed safety cap');
-    await fs.mkdir(path.dirname(dest),{recursive:true}); await fs.writeFile(dest,data);
+    await fs.mkdir(path.dirname(dest),{recursive:true});
+    await pipeline(entry.stream(),createWriteStream(dest));
+    bytes+=(await fs.stat(dest)).size;
   }
   return{entryCount:opened.files.length,extractedBytes:bytes};
 }
@@ -1056,8 +1066,9 @@ async function main(){
   const archiveAbs=process.env.SECURITY_PREFLIGHT_LOCAL_ARCHIVE;
   if(archiveAbs!=='/input/source.zip')throw new Error('STANDALONE_SOURCE_ZIP_PATH_INVALID');
   const checkout={commit:request.source.commit};
-  const archiveBytes=await fs.readFile(archiveAbs);
-  const observed=sha256(archiveBytes);
+  const archiveHash=createHash('sha256');
+  for await(const chunk of createReadStream(archiveAbs))archiveHash.update(chunk);
+  const observed=archiveHash.digest('hex');
   if(observed!==request.source.archiveSha256)throw new Error(`source archive SHA mismatch expected ${request.source.archiveSha256} observed ${observed}`);
   const extractionRoot=path.join(work,'archive'); const extraction=await withProgressStage('extract-verified-archive',()=>extractArchive(archiveAbs,extractionRoot));
   const detected=await withProgressStage('detect-project-root',()=>detectProjectRoot(extractionRoot)); const cfg=await withProgressStage('detect-build-config',()=>detectBuildConfig(detected.absolute));

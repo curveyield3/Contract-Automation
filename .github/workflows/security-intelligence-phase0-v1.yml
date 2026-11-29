@@ -70,7 +70,6 @@ jobs:
           gh api "repos/$repo/git/blobs/$blob" --jq '.content' | base64 -d > .preflight-input/source.zip
           test -s .preflight-input/source.zip
           test "$(sha256sum .preflight-input/source.zip | awk '{print $1}')" = "$expected"
-          test "$(stat -c%s .preflight-input/source.zip)" -le 16777216
           unzip -tqq .preflight-input/source.zip
           # Parse source manifests as inert DATA, before any dependency download.
           python3 security-intelligence-phase0/scripts/source-toolchain-plan-v1.py \
