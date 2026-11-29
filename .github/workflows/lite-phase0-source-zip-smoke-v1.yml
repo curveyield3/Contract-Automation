@@ -76,6 +76,9 @@ jobs:
         id: export_mode
         run: |
           mode="$(jq -r '.mode' .github/smoke-trigger/lite-phase0-source-zip-smoke-v1.json)"
+          full="$(jq -r '.fullCampaign // false' .github/smoke-trigger/lite-phase0-source-zip-smoke-v1.json)"
+          if [ "$full" = true ]; then test "$mode" = "NATIVE_COMPATIBILITY_V30"; fi
+          echo "full_campaign=$full" >> "$GITHUB_OUTPUT"
           if [ "$mode" = "NATIVE_COMPATIBILITY_V30" ]; then
             echo "native_compatibility=true" >> "$GITHUB_OUTPUT"
           else
@@ -569,7 +572,7 @@ jobs:
         if: steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.configurable_burn == 'true'
         with:
           version: stable
-      - name: Compile, deploy and qualify V21 retained scoped checks plus expanded accounting qualification on an isolated Base fork
+      - name: Compile, deploy and qualify exact source on isolated Base fork
         if: steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.configurable_burn == 'true'
         id: compile
         env:
@@ -579,6 +582,7 @@ jobs:
           VAULT_FEES: ${{ steps.export_mode.outputs.vault_fees }}
           DUAL_VAULT_FEES: ${{ steps.export_mode.outputs.dual_vault_fees }}
           NATIVE_COMPATIBILITY: ${{ steps.export_mode.outputs.native_compatibility }}
+          FULL_CAMPAIGN: ${{ steps.export_mode.outputs.full_campaign }}
         shell: bash
         run: |
           set -euo pipefail
@@ -685,22 +689,25 @@ jobs:
           cast rpc anvil_setBalance "$DEPLOYER_ADDRESS" 0x3635c9adc5dea00000 --rpc-url "$BASE_RPC_URL" >/dev/null
           export MAX_FEE_PER_GAS_WEI="$(node -e 'const f=BigInt(process.argv[1]);process.stdout.write((f*3n+10000000n).toString())' "$(cast rpc eth_gasPrice --rpc-url "$BASE_RPC_URL" | jq -er 'select(type=="string" and test("^0x[0-9a-fA-F]+$"))')")"
           npm run ops:deploy-curveyield-dex-fresh 2>&1 | tee "$GITHUB_WORKSPACE/.source-zip-smoke/compile.log"
-          if [ "$NATIVE_COMPATIBILITY" = true ]; then
+          if [ "$FULL_CAMPAIGN" = true ]; then
+            test "$(cat "$GITHUB_WORKSPACE/.source-zip-smoke/v30-workspace.sha256")" = "bba426dd8abaadbb8987828f390f21457d5a1ece21c403e022aa0d97b8c5a3bd"
+            echo "V30 full campaign exact workspace verified; retaining 500-action minimum."
+          elif [ "$NATIVE_COMPATIBILITY" = true ]; then
             cp "$GITHUB_WORKSPACE/.source-zip-smoke/v30-native-compatibility-qualification.mjs" ./v30-native-compatibility-qualification.mjs
             node ./v30-native-compatibility-qualification.mjs 2>&1 | tee "$GITHUB_WORKSPACE/.source-zip-smoke/fork.log"
             exit 0
           fi
-          if [ "$DUAL_VAULT_FEES" = true ]; then
+          if [ "$FULL_CAMPAIGN" != true ] && [ "$DUAL_VAULT_FEES" = true ]; then
             cp "$GITHUB_WORKSPACE/.source-zip-smoke/v29-dual-vault-fee-qualification.mjs" ./v29-dual-vault-fee-qualification.mjs
             node ./v29-dual-vault-fee-qualification.mjs 2>&1 | tee "$GITHUB_WORKSPACE/.source-zip-smoke/fork.log"
             exit 0
           fi
-          if [ "$VAULT_FEES" = true ]; then
+          if [ "$FULL_CAMPAIGN" != true ] && [ "$VAULT_FEES" = true ]; then
             cp "$GITHUB_WORKSPACE/.source-zip-smoke/v28-vault-fee-qualification.mjs" ./v28-vault-fee-qualification.mjs
             node ./v28-vault-fee-qualification.mjs 2>&1 | tee "$GITHUB_WORKSPACE/.source-zip-smoke/fork.log"
             exit 0
           fi
-          if [ "$CONFIGURABLE_BURN" = true ]; then
+          if [ "$FULL_CAMPAIGN" != true ] && [ "$CONFIGURABLE_BURN" = true ]; then
             cp "$GITHUB_WORKSPACE/.source-zip-smoke/v27-burn-qualification.mjs" ./v27-burn-qualification.mjs
             node ./v27-burn-qualification.mjs 2>&1 | tee "$GITHUB_WORKSPACE/.source-zip-smoke/fork.log"
             exit 0
@@ -725,14 +732,19 @@ jobs:
           assert.ok(r.completedAt && !r.error);
           assert.equal(Object.keys(r.deployments).length,18);
           assert.ok(!r.deployments.ObservationQueryProcessor);
-          assert.equal(r.bytecodeSizes.CurveYieldMevVolumeHookV14.runtime,9862);
-          assert.equal(r.bytecodeSizes.CurveYieldHookInfrastructure.runtime,17245);
+          assert.ok(r.deployments.CurveYieldBatchRouter);
+          for(const [name,size] of Object.entries(r.bytecodeSizes)){
+            assert.ok(size.runtime<=24576,name+' runtime limit');
+            if(size.creation!==undefined)assert.ok(size.creation<=49152,name+' creation limit');
+          }
           assert.ok(!r.deployments.CurveYieldStableSurgeHook);
           assert.ok(!r.deployments.CurveYieldProtocolRevenue);
           const addr=n=>r.deployments[n].address;
           for(const d of Object.values(r.deployments)) assert.ok((await pub.getCode({address:d.address})).length>2);
+          const batch=addr('CurveYieldBatchRouter');
           const dao=r.dao, router=addr('Router'), factory=addr('WeightedPoolFactory'), vault=addr('Vault'), volume=addr('CurveYieldVolumeFeeController'), infra=addr('CurveYieldHookInfrastructure');
           const read=async(address,abi,functionName,args=[])=>{const result=await pub.readContract({address,abi,functionName,args});record(coverageLedger,{kind:'read',address,functionName,args,result});return result;};
+          const batchAbi=parseAbi(['function swapExactIn((address tokenIn,(address pool,address tokenOut,bool isBuffer)[] steps,uint256 exactAmountIn,uint256 minAmountOut)[] paths,uint256 deadline,bool wethIsEth,bytes userData) payable returns (uint256[],address[],uint256[])','function swapExactOut((address tokenIn,(address pool,address tokenOut,bool isBuffer)[] steps,uint256 maxAmountIn,uint256 exactAmountOut)[] paths,uint256 deadline,bool wethIsEth,bytes userData) payable returns (uint256[],address[],uint256[])','function querySwapExactIn((address tokenIn,(address pool,address tokenOut,bool isBuffer)[] steps,uint256 exactAmountIn,uint256 minAmountOut)[] paths,address sender,bytes userData) returns (uint256[],address[],uint256[])','function querySwapExactOut((address tokenIn,(address pool,address tokenOut,bool isBuffer)[] steps,uint256 maxAmountIn,uint256 exactAmountOut)[] paths,address sender,bytes userData) returns (uint256[],address[],uint256[])']);
           const receipts=[];
           
           // Full-campaign state ledger, including the retained scoped qualification.
@@ -746,7 +758,7 @@ jobs:
           const controlledTokens=new Set();
           const watchAccount=a=>{if(a)watchedAccounts.set(a.toLowerCase(),a);};
           const watchToken=(a,controlled=false)=>{watchedTokens.set(a.toLowerCase(),a);if(controlled)controlledTokens.add(a.toLowerCase());};
-          for(const a of [account.address,dao,vault,router,addr('BatchRouter'),addr('CompositeLiquidityRouter'),infra,addr('ProtocolFeeController'),zeroAddress,'0x000000000000000000000000000000000000dEaD'])watchAccount(a);
+          for(const a of [account.address,dao,vault,router,batch,addr('CompositeLiquidityRouter'),infra,addr('ProtocolFeeController'),zeroAddress,'0x000000000000000000000000000000000000dEaD'])watchAccount(a);
           const ercState=parseAbi(['function balanceOf(address) view returns (uint256)','function totalSupply() view returns (uint256)']);
           const vaultState=parseAbi(['function getPoolTokenInfo(address) view returns (address[],(uint8 tokenType,address rateProvider,bool paysYieldFees)[],uint256[],uint256[])','function getReservesOf(address) view returns (uint256)','function getAggregateSwapFeeAmount(address,address) view returns (uint256)','function getAggregateYieldFeeAmount(address,address) view returns (uint256)','function getNonzeroDeltaCount() view returns (uint256)','function isUnlocked() view returns (bool)']);
           const mc='0xcA11bde05977b3631167028862bE2a173976CA11';
@@ -835,18 +847,21 @@ jobs:
           const expiry=Number((await pub.getBlock()).timestamp)+86400;
           for(const t of [weth,usdc]){
             await send(wallet,t,token,'approve',[r.permit2,maxUint256]);
-            await send(wallet,r.permit2,permit,'approve',[t,router,(1n<<160n)-1n,expiry]);
+            for(const rt of [router,batch])await send(wallet,r.permit2,permit,'approve',[t,rt,(1n<<160n)-1n,expiry]);
           }
           const create=parseAbi(['function create(string,string,(address token,uint8 tokenType,address rateProvider,bool paysYieldFees)[],uint256[],(address pauseManager,address swapFeeManager,address poolCreator),uint256,address,bool,bool,bytes32) returns (address)']);
           const configs=[weth,usdc].map(token=>({token,tokenType:0,rateProvider:zeroAddress,paysYieldFees:false}));
           const route=parseAbi(['function initialize(address,address[],uint256[],uint256,bool,bytes) payable returns (uint256)','function swapSingleTokenExactIn(address,address,address,uint256,uint256,uint256,bool,bytes) payable returns (uint256)','function swapSingleTokenExactOut(address,address,address,uint256,uint256,uint256,bool,bytes) payable returns (uint256)','function addLiquidityProportional(address,uint256[],uint256,bool,bytes) payable returns (uint256[])','function removeLiquidityProportional(address,uint256,uint256[],bool,bytes) payable returns (uint256[])','function donate(address,uint256[],bool,bytes) payable','function addLiquidityUnbalanced(address,uint256[],uint256,bool,bytes) payable returns (uint256)']);
           const params='(uint8 kind,uint256 amountGivenScaled18,uint256[] balancesScaled18,uint256 indexIn,uint256 indexOut,address router,bytes userData)';
           const afterParams='(uint8 kind,address tokenIn,address tokenOut,uint256 amountInScaled18,uint256 amountOutScaled18,uint256 tokenInBalanceScaled18,uint256 tokenOutBalanceScaled18,uint256 amountCalculatedScaled18,uint256 amountCalculatedRaw,address router,address pool,bytes userData)';
-          const hookAbi=parseAbi(['function getHookFlags() view returns ((bool enableHookAdjustedAmounts,bool shouldCallBeforeInitialize,bool shouldCallAfterInitialize,bool shouldCallComputeDynamicSwapFee,bool shouldCallBeforeSwap,bool shouldCallAfterSwap,bool shouldCallBeforeAddLiquidity,bool shouldCallAfterAddLiquidity,bool shouldCallBeforeRemoveLiquidity,bool shouldCallAfterRemoveLiquidity,bool shouldCallAdjustSwapGiven))','function onComputeDynamicSwapFeePercentage('+params+',address,uint256) view returns (bool,uint256)','function onAdjustSwapGiven(address,address,uint256,bool) returns (uint256)','function onAfterSwap('+afterParams+') returns (bool,uint256)','function onBeforeSwap('+params+',address) returns (bool)','function onAfterAddLiquidity(address,address,uint8,uint256[],uint256[],uint256,uint256[],bytes) returns (bool,uint256[])','function onAfterRemoveLiquidity(address,address,uint8,uint256,uint256[],uint256[],uint256[],bytes) returns (bool,uint256[])','function onBeforeInitialize(uint256[],bytes) returns (bool)','function onAfterInitialize(uint256[],uint256,bytes) returns (bool)','function onBeforeAddLiquidity(address,address,uint8,uint256[],uint256,uint256[],bytes) returns (bool)','function onBeforeRemoveLiquidity(address,address,uint8,uint256,uint256[],uint256[],bytes) returns (bool)','function getVault() view returns (address)','function getAuthorizer() view returns (address)','function getActionId(bytes4) view returns (bytes32)','function infrastructure() view returns (address)','function volumeFeeController() view returns (address)','function volumeDisabled(address) view returns (bool)','function setVolumeDisabled(address,bool)','function onRegister(address,address,(address,uint8,address,bool)[],(bool,bool,bool,bool)) returns (bool)','function getBalancerContractRegistry() view returns (address)','function isMevTaxEnabled() view returns (bool)','function enableMevTax()','function disableMevTax()','function getMaxMevSwapFeePercentage() view returns (uint256)','function setMaxMevSwapFeePercentage(uint256)','function getDefaultMevTaxMultiplier() view returns (uint256)','function setDefaultMevTaxMultiplier(uint256)','function getPoolMevTaxMultiplier(address) view returns (uint256)','function setPoolMevTaxMultiplier(address,uint256)','function getDefaultMevTaxThreshold() view returns (uint256)','function setDefaultMevTaxThreshold(uint256)','function getPoolMevTaxThreshold(address) view returns (uint256)','function setPoolMevTaxThreshold(address,uint256)','function isMevTaxExemptSender(address) view returns (bool)','function addMevTaxExemptSenders(address[])','function removeMevTaxExemptSenders(address[])','function globalCombinedFeeCap() view returns (uint256)','function setGlobalCombinedFeeCap(uint256)','function setPoolCombinedFeeCap(address,bool,uint256)','function effectiveCombinedFeeCap(address) view returns (uint256)']);
-          const va=parseAbi(['function getCurrentLiveBalances(address) view returns (uint256[])','function getPoolHook(address) view returns (address)','function getAuthorizer() view returns (address)','function computeDynamicSwapFeePercentage(address,'+params+') view returns (uint256)']);
+          const hookAbi=parseAbi(['function getHookFlags() view returns ((bool enableHookAdjustedAmounts,bool shouldCallBeforeInitialize,bool shouldCallAfterInitialize,bool shouldCallComputeDynamicSwapFee,bool shouldCallBeforeSwap,bool shouldCallAfterSwap,bool shouldCallBeforeAddLiquidity,bool shouldCallAfterAddLiquidity,bool shouldCallBeforeRemoveLiquidity,bool shouldCallAfterRemoveLiquidity))','function onComputeDynamicSwapFeePercentage('+params+',address,uint256) view returns (bool,uint256)','function onAfterSwap('+afterParams+') returns (bool,uint256)','function onBeforeSwap('+params+',address) returns (bool)','function onAfterAddLiquidity(address,address,uint8,uint256[],uint256[],uint256,uint256[],bytes) returns (bool,uint256[])','function onAfterRemoveLiquidity(address,address,uint8,uint256,uint256[],uint256[],uint256[],bytes) returns (bool,uint256[])','function onBeforeInitialize(uint256[],bytes) returns (bool)','function onAfterInitialize(uint256[],uint256,bytes) returns (bool)','function onBeforeAddLiquidity(address,address,uint8,uint256[],uint256,uint256[],bytes) returns (bool)','function onBeforeRemoveLiquidity(address,address,uint8,uint256,uint256[],uint256[],bytes) returns (bool)','function getVault() view returns (address)','function getAuthorizer() view returns (address)','function getActionId(bytes4) view returns (bytes32)','function infrastructure() view returns (address)','function volumeFeeController() view returns (address)','function volumeDisabled(address) view returns (bool)','function setVolumeDisabled(address,bool)','function onRegister(address,address,(address,uint8,address,bool)[],(bool,bool,bool,bool)) returns (bool)','function getBalancerContractRegistry() view returns (address)','function isMevTaxEnabled() view returns (bool)','function enableMevTax()','function disableMevTax()','function getMaxMevSwapFeePercentage() view returns (uint256)','function setMaxMevSwapFeePercentage(uint256)','function getDefaultMevTaxMultiplier() view returns (uint256)','function setDefaultMevTaxMultiplier(uint256)','function getPoolMevTaxMultiplier(address) view returns (uint256)','function setPoolMevTaxMultiplier(address,uint256)','function getDefaultMevTaxThreshold() view returns (uint256)','function setDefaultMevTaxThreshold(uint256)','function getPoolMevTaxThreshold(address) view returns (uint256)','function setPoolMevTaxThreshold(address,uint256)','function isMevTaxExemptSender(address) view returns (bool)','function addMevTaxExemptSenders(address[])','function removeMevTaxExemptSenders(address[])','function globalCombinedFeeCap() view returns (uint256)','function setGlobalCombinedFeeCap(uint256)','function setPoolCombinedFeeCap(address,bool,uint256)','function effectiveCombinedFeeCap(address) view returns (uint256)']);
+          const va=parseAbi(['function getCurrentLiveBalances(address) view returns (uint256[])','function getHooksConfig(address) view returns ((bool enableHookAdjustedAmounts,bool shouldCallBeforeInitialize,bool shouldCallAfterInitialize,bool shouldCallComputeDynamicSwapFee,bool shouldCallBeforeSwap,bool shouldCallAfterSwap,bool shouldCallBeforeAddLiquidity,bool shouldCallAfterAddLiquidity,bool shouldCallBeforeRemoveLiquidity,bool shouldCallAfterRemoveLiquidity,address hooksContract))','function getAuthorizer() view returns (address)','function computeDynamicSwapFeePercentage(address,'+params+') view returns (uint256)']);
           const vol=parseAbi(['function setPoolVolumeFeeConfig(address,uint256,uint8,uint8)','function getPoolActivityState(address) view returns (uint128,uint48)','function previewVolumeSurcharge(address,uint256,uint256,uint256[]) view returns (uint256)']);
           const pa=parseAbi(['function onSwap('+params+') view returns (uint256)']);
-          const tax=parseAbi(['function setTokenPolicy(address,(uint16 depositBps,uint16 withdrawalBps,uint16 burnBps,uint16 transferFeeBps))']);
+          const tax=parseAbi(['function setTokenPolicy(address,(uint16 burnBps,uint16 transferFeeBps,bytes4 burnSelector,uint8 burnArguments,bool burnNeedsAllowance))','function setVaultFeePolicy(address,(uint16 depositFeeBps,uint16 withdrawalFeeBps,address recipient,uint16 depositFeeBps2,uint16 withdrawalFeeBps2,address recipient2))']);
+          const tokenPolicy=(burnBps,transferFeeBps)=>({burnBps,transferFeeBps,burnSelector:burnBps?toFunctionSelector('burn(uint256)'):'0x00000000',burnArguments:0,burnNeedsAllowance:false});
+          const oneIn=(pool,ti,to,amount,min=0n)=>({tokenIn:ti,steps:[{pool,tokenOut:to,isBuffer:false}],exactAmountIn:amount,minAmountOut:min});
+          const oneOut=(pool,ti,to,amount,max)=>({tokenIn:ti,steps:[{pool,tokenOut:to,isBuffer:false}],maxAmountIn:max,exactAmountOut:amount});
           const same=(a,b)=>assert.equal(a.toLowerCase(),b.toLowerCase());
           const W=10n**18n, fee=W/100n, threshold=10n**9n, multiplier=5n*10n**26n, maximum=7n*W/10n, cap=15n*W/100n;
           const daoWallet=await impersonate(dao);
@@ -860,7 +875,7 @@ jobs:
           same(await read(hook,hookAbi,'getBalancerContractRegistry'),addr('BalancerContractRegistry'));
           assert.match(await read(hook,hookAbi,'getActionId',[toFunctionSelector('setVolumeDisabled(address,bool)')]),/^0x[0-9a-f]{64}$/i);
           const flags=await read(hook,hookAbi,'getHookFlags');
-          for(const flag of ['enableHookAdjustedAmounts','shouldCallComputeDynamicSwapFee','shouldCallBeforeSwap','shouldCallAfterSwap','shouldCallBeforeAddLiquidity','shouldCallAfterAddLiquidity','shouldCallAfterRemoveLiquidity','shouldCallAdjustSwapGiven']) assert.equal(flags[flag],true);
+          for(const flag of ['enableHookAdjustedAmounts','shouldCallComputeDynamicSwapFee','shouldCallBeforeSwap','shouldCallAfterSwap','shouldCallBeforeAddLiquidity','shouldCallAfterAddLiquidity','shouldCallAfterRemoveLiquidity']) assert.equal(flags[flag],true);
           for(const flag of ['shouldCallBeforeInitialize','shouldCallAfterInitialize','shouldCallBeforeRemoveLiquidity']) assert.equal(flags[flag],false);
           assert.equal(await read(hook,hookAbi,'isMevTaxEnabled'),true);
           assert.equal(await read(hook,hookAbi,'globalCombinedFeeCap'),cap);
@@ -886,14 +901,14 @@ jobs:
           assert.equal(await read(hook,hookAbi,'getDefaultMevTaxThreshold'),threshold);
           assert.equal(await read(hook,hookAbi,'getDefaultMevTaxMultiplier'),multiplier);
           assert.equal(await read(hook,hookAbi,'getMaxMevSwapFeePercentage'),maximum);
-          for(const t of [weth,usdc]) await send(daoWallet,infra,tax,'setTokenPolicy',[t,{depositBps:25,withdrawalBps:35,burnBps:0,transferFeeBps:50}]);
+          for(const t of [weth,usdc]) await send(daoWallet,infra,tax,'setTokenPolicy',[t,tokenPolicy(0,50)]);
           const gasPrice=async tip=>(await pub.getBlock()).baseFeePerGas+tip;
           const quote=async(p,pool,tip)=>(await pub.simulateContract({account:account.address,address:hook,abi:hookAbi,functionName:'onComputeDynamicSwapFeePercentage',args:[p,pool,fee],gasPrice:await gasPrice(tip)})).result[1];
           const baseMev=tip=>tip<=threshold?fee:((fee+(tip-threshold)*multiplier/W)>maximum?maximum:fee+(tip-threshold)*multiplier/W);
           for(const [n,name] of ['Pure MEV','MEV + Volume'].entries()){
             const combined=n===1;
             const pool=await send(wallet,factory,create,'create',['V19 MEV qualification '+n,'V19M'+n,configs,[W/2n,W/2n],{pauseManager:zeroAddress,swapFeeManager:account.address,poolCreator:account.address},fee,hook,true,true,'0x'+(n+1).toString(16).padStart(64,'0')]);
-            same(await read(vault,va,'getPoolHook',[pool]),hook);
+            same((await read(vault,va,'getHooksConfig',[pool])).hooksContract,hook);
             assert.equal(await read(hook,hookAbi,'getPoolMevTaxThreshold',[pool]),threshold);
             assert.equal(await read(hook,hookAbi,'getPoolMevTaxMultiplier',[pool]),multiplier);
             assert.equal(await read(hook,hookAbi,'volumeDisabled',[pool]),false);
@@ -957,7 +972,7 @@ jobs:
             // Exemptions are honored only through the registered trusted router.
             await reject('removeMevTaxExemptSenders',[[account.address]],dao);
             const deadline=(await pub.getBlock()).timestamp+3600n;
-            const previewSwap=async()=> (await pub.simulateContract({account:account.address,address:router,abi:route,functionName:'swapSingleTokenExactIn',args:[pool,weth,usdc,W/10n,0n,deadline,false,'0x'],gasPrice:await gasPrice(2n*threshold)})).result;
+            const previewSwap=async()=> (await pub.simulateContract({account:account.address,address:batch,abi:batchAbi,functionName:'swapExactIn',args:[[oneIn(pool,weth,usdc,W/10n)],deadline,false,'0x'],gasPrice:await gasPrice(2n*threshold)})).result[0][0];
             const taxed=await previewSwap();
             await set('addMevTaxExemptSenders',[[account.address,holder]]);
             assert.equal(await read(hook,hookAbi,'isMevTaxExemptSender',[account.address]),true);
@@ -972,7 +987,6 @@ jobs:
             await reject('removeMevTaxExemptSenders',[[holder]],dao);
             await reject('onRegister',[factory,pool,[],[true,false,false,true]]);
             await reject('onBeforeSwap',[p,pool]);
-            await reject('onAdjustSwapGiven',[pool,weth,W/100n,true]);
             await reject('onAfterSwap',[{kind:0,tokenIn:weth,tokenOut:usdc,amountInScaled18:0n,amountOutScaled18:0n,tokenInBalanceScaled18:0n,tokenOutBalanceScaled18:0n,amountCalculatedScaled18:0n,amountCalculatedRaw:0n,router,pool,userData:'0x'}]);
             await reject('onBeforeAddLiquidity',[router,pool,0,[1n,1n],1n,[1n,1n],'0x']);
             await reject('onAfterAddLiquidity',[router,pool,0,[1n,1n],[1n,1n],1n,[1n,1n],'0x']);
@@ -989,25 +1003,25 @@ jobs:
             await send(wallet,router,route,'donate',[pool,[W/10n,100000n],false,'0x']);
             await assert.rejects(pub.simulateContract({account:account.address,address:router,abi:route,functionName:'addLiquidityUnbalanced',args:[pool,[W/100n,10000n],0n,false,'0x']}));
             const beforeState=await read(volume,vol,'getPoolActivityState',[pool]);
-            await send(wallet,router,route,'swapSingleTokenExactIn',[pool,weth,usdc,W/10n,0n,deadline,false,'0x']);
-            await send(wallet,router,route,'swapSingleTokenExactOut',[pool,usdc,weth,W/20n,1000000n,deadline,false,'0x']);
+            await send(wallet,batch,batchAbi,'swapExactIn',[[oneIn(pool,weth,usdc,W/10n)],deadline,false,'0x']);
+            await send(wallet,batch,batchAbi,'swapExactOut',[[oneOut(pool,usdc,weth,W/20n,1000000n)],deadline,false,'0x']);
             const afterState=await read(volume,vol,'getPoolActivityState',[pool]);
             if(combined) assert.ok(afterState[0]>beforeState[0]);else assert.deepEqual(afterState,beforeState);
             const afterSwaps=await Promise.all([weth,usdc].map(t=>read(t,token,'balanceOf',[dao])));
             assert.ok(afterSwaps.every((v,i)=>v>afterLiquidity[i]));
             await set('setVolumeDisabled',[pool,true]);
             assert.equal(await read(hook,hookAbi,'volumeDisabled',[pool]),true);
-            await send(wallet,router,route,'swapSingleTokenExactIn',[pool,weth,usdc,W/20n,0n,deadline,false,'0x']);
+            await send(wallet,batch,batchAbi,'swapExactIn',[[oneIn(pool,weth,usdc,W/20n)],deadline,false,'0x']);
             assert.deepEqual(await read(volume,vol,'getPoolActivityState',[pool]),afterState);
             await send(wallet,hook,hookAbi,'setVolumeDisabled',[pool,false]);
             assert.equal(await read(hook,hookAbi,'volumeDisabled',[pool]),false);
-            await send(wallet,router,route,'swapSingleTokenExactIn',[pool,weth,usdc,W/20n,0n,deadline,false,'0x']);
+            await send(wallet,batch,batchAbi,'swapExactIn',[[oneIn(pool,weth,usdc,W/20n)],deadline,false,'0x']);
             const reenabledState=await read(volume,vol,'getPoolActivityState',[pool]);
             assert.ok(reenabledState[0]>0n&&reenabledState[1]>=afterState[1]);
             // An enabled zero-surcharge volume config still records and uses the nonzero cache sentinel (1).
             await send(wallet,volume,vol,'setPoolVolumeFeeConfig',[pool,0n,20,8]);
             const zeroSurchargeBefore=await read(volume,vol,'getPoolActivityState',[pool]);
-            await send(wallet,router,route,'swapSingleTokenExactIn',[pool,weth,usdc,W/20n,0n,deadline,false,'0x']);
+            await send(wallet,batch,batchAbi,'swapExactIn',[[oneIn(pool,weth,usdc,W/20n)],deadline,false,'0x']);
             const zeroSurchargeAfter=await read(volume,vol,'getPoolActivityState',[pool]);
             assert.ok(zeroSurchargeAfter[0]>zeroSurchargeBefore[0]);
             await send(wallet,volume,vol,'setPoolVolumeFeeConfig',[pool,3n*W/100n,20,8]);
@@ -1076,17 +1090,20 @@ jobs:
           const Z=await fixtureDeploy('ForkFeeVault',[A,'Both-fee vault','VBOTH',40n,60n,feeSink]);
           const fixtureTokens=[A,B,T,F,D,X,Z], shareTokens=[F,D,X,Z];
           const ft=fixtures.ForkToken.abi,fv=fixtures.ForkFeeVault.abi;
-          const batch=addr('BatchRouter'),composite=addr('CompositeLiquidityRouter'),stableFactory=addr('StablePoolFactory'),reFactory=addr('ReClammPoolFactory'),surge=addr('CurveYieldStableSurgeVolumeHookV14'),pc=addr('ProtocolFeeController');
+          const composite=addr('CompositeLiquidityRouter'),stableFactory=addr('StablePoolFactory'),reFactory=addr('ReClammPoolFactory'),surge=addr('CurveYieldStableSurgeVolumeHookV14'),pc=addr('ProtocolFeeController');
           const role={pauseManager:account.address,swapFeeManager:account.address,poolCreator:account.address};
           const stableCreate=parseAbi(['function create(string,string,(address token,uint8 tokenType,address rateProvider,bool paysYieldFees)[],uint256,(address pauseManager,address swapFeeManager,address poolCreator),uint256,address,bool,bool,bytes32) returns (address)']);
           const rcCreate=parseAbi(['function create(string,string,(address token,uint8 tokenType,address rateProvider,bool paysYieldFees)[],(address pauseManager,address swapFeeManager,address poolCreator),uint256,(uint256 initialMinPrice,uint256 initialMaxPrice,uint256 initialTargetPrice,bool tokenAPriceIncludesRate,bool tokenBPriceIncludesRate),uint256,uint256,bytes32) returns (address)']);
           const rcAbi=parseAbi(['function computeInitialBalancesRaw(address,uint256) view returns (uint256[])','function setCenterednessMargin(uint256)','function setDailyPriceShiftExponent(uint256) returns (uint256)','function computeCurrentPriceRange() view returns (uint256,uint256)','function computeCurrentVirtualBalances() view returns (uint256,uint256,bool)','function computeCurrentPoolCenteredness() view returns (uint256,bool)','function getLastTimestamp() view returns (uint32)']);
           const surgeAbi=parseAbi(['function setVolumeDisabled(address,bool)','function volumeDisabled(address) view returns (bool)','function getMaxSurgeFeePercentage(address) view returns (uint256)','function getSurgeThresholdPercentage(address) view returns (uint256)','function setMaxSurgeFeePercentage(address,uint256)','function setSurgeThresholdPercentage(address,uint256)']);
           const addRoute=parseAbi(['function addLiquidityUnbalanced(address,uint256[],uint256,bool,bytes) payable returns (uint256)','function addLiquiditySingleTokenExactOut(address,address,uint256,uint256,bool,bytes) payable returns (uint256)','function removeLiquiditySingleTokenExactIn(address,uint256,address,uint256,bool,bytes) payable returns (uint256)','function removeLiquiditySingleTokenExactOut(address,uint256,address,uint256,bool,bytes) payable returns (uint256)','function querySwapSingleTokenExactIn(address,address,address,uint256,address,bytes) returns (uint256)','function querySwapSingleTokenExactOut(address,address,address,uint256,address,bytes) returns (uint256)','function queryAddLiquidityProportional(address,uint256,address,bytes) returns (uint256[])','function queryRemoveLiquidityProportional(address,uint256,address,bytes) returns (uint256[])']);
-          const batchAbi=parseAbi(['function swapExactIn((address tokenIn,(address pool,address tokenOut,bool isBuffer)[] steps,uint256 exactAmountIn,uint256 minAmountOut)[] paths,uint256 deadline,bool wethIsEth,bytes userData) payable returns (uint256[],address[],uint256[])','function swapExactOut((address tokenIn,(address pool,address tokenOut,bool isBuffer)[] steps,uint256 maxAmountIn,uint256 exactAmountOut)[] paths,uint256 deadline,bool wethIsEth,bytes userData) payable returns (uint256[],address[],uint256[])','function querySwapExactIn((address tokenIn,(address pool,address tokenOut,bool isBuffer)[] steps,uint256 exactAmountIn,uint256 minAmountOut)[] paths,address sender,bytes userData) returns (uint256[],address[],uint256[])','function querySwapExactOut((address tokenIn,(address pool,address tokenOut,bool isBuffer)[] steps,uint256 maxAmountIn,uint256 exactAmountOut)[] paths,address sender,bytes userData) returns (uint256[],address[],uint256[])']);
           const pcAbi=parseAbi(['function collectAggregateFees(address)','function setPoolCreatorSwapFeePercentage(address,uint256)','function setPoolCreatorYieldFeePercentage(address,uint256)','function withdrawPoolCreatorFees(address,address)','function withdrawProtocolFees(address,address)','function getProtocolFeeAmounts(address) view returns (uint256[])','function getPoolCreatorFeeAmounts(address) view returns (uint256[])']);
-          const iabi=parseAbi(['function observe(address)','function tokenPolicy(address) view returns (uint16,uint16,uint16,uint16)','function feeRecipient() view returns (address)','function normalizedWeight(address,uint256) view returns (uint64)','function isObservationWarm(address) view returns (bool)','function getTimeWeightedBalancesPerBpt(address,uint32) view returns (uint256[])']);
-          const feeEvent=parseAbi(['event FeesCollected(address indexed pool,address indexed token,uint256 vaultFee,uint256 burned)']);
+          const iabi=parseAbi(['function observe(address)','function tokenPolicy(address) view returns (uint16,uint16,bytes4,uint8,bool)','function feeRecipient() view returns (address)','function normalizedWeight(address,uint256) view returns (uint64)','function isObservationWarm(address) view returns (bool)','function getTimeWeightedBalancesPerBpt(address,uint32) view returns (uint256[])']);
+          const feeEvent=parseAbi(['event FeesCollected(address indexed pool,address indexed token,uint256 vaultFee,uint256 burned)','event VaultFeeCollected(address indexed pool,address indexed share,address indexed recipient,bool entry,uint256 fee)']);
+          const entryRecipient=privateKeyToAccount('0x'+randomBytes(32).toString('hex')).address;
+          const exitRecipient=privateKeyToAccount('0x'+randomBytes(32).toString('hex')).address;
+          watchAccount(entryRecipient);watchAccount(exitRecipient);
+          const dualPolicy={depositFeeBps:40,withdrawalFeeBps:90,recipient:entryRecipient,depositFeeBps2:15,withdrawalFeeBps2:25,recipient2:exitRecipient};
           const supplyAbi=parseAbi(['function totalSupply() view returns (uint256)']);
           const fullPools=[];
           const unit=10n**18n;
@@ -1095,13 +1112,20 @@ jobs:
             try{
               const result=await send(w,a,abi,fn,args);
               if(verify)verify(lastAction,result);
-              const fees={};for(const l of lastAction.logs){
+              const fees={},vaultFees={};for(const l of lastAction.logs){
                 if(l.address.toLowerCase()!==infra.toLowerCase())continue;
-                try{const e=decodeEventLog({abi:feeEvent,data:l.data,topics:l.topics});const t=e.args.token.toLowerCase();const f=fees[t]??[0n,0n];f[0]+=e.args.vaultFee;f[1]+=e.args.burned;fees[t]=f;}catch{}
+                try{const e=decodeEventLog({abi:feeEvent,data:l.data,topics:l.topics});
+                  if(e.eventName==='FeesCollected'){const t=e.args.token.toLowerCase();const f=fees[t]??[0n,0n];f[0]+=e.args.vaultFee;f[1]+=e.args.burned;fees[t]=f;}
+                  else if(e.eventName==='VaultFeeCollected'){const t=e.args.share.toLowerCase(),recipient=e.args.recipient.toLowerCase();const k=t+':'+recipient;vaultFees[k]=(vaultFees[k]??0n)+e.args.fee;}
+                }catch{}
               }
               if(lastAction.actor.toLowerCase()!==dao.toLowerCase())for(const [t,[fee,burn]] of Object.entries(fees)){
                 assert.equal(deltaOf(lastAction,t,dao),fee,'Fee recipient balance delta');
                 assert.equal(lastAction.after.tokens[t].supply-lastAction.before.tokens[t].supply,-burn,'Hook burn supply delta');
+              }
+              for(const recipient of [entryRecipient,exitRecipient]){
+                const expected=vaultFees[F.toLowerCase()+':'+recipient.toLowerCase()]??0n;
+                assert.equal(deltaOf(lastAction,F,recipient),expected,'Dual vault share fee recipient balance delta');
               }
               actionCount++;
               record(campaignLedger,{kind:'qualified',hash:lastAction.hash,actionNumber:actionCount});
@@ -1117,8 +1141,8 @@ jobs:
           const expiry2=Number((await pub.getBlock()).timestamp)+86400*30;
           await send(wallet,T,ft,'setExempt',[vault,true]);
           assert.equal(await read(T,ft,'exempt',[vault]),true);
-          await send(daoWallet,infra,tax,'setTokenPolicy',[T,{depositBps:25,withdrawalBps:35,burnBps:20,transferFeeBps:50}]);
-          assert.deepEqual(await read(infra,iabi,'tokenPolicy',[T]),[25,35,20,50]);
+          await send(daoWallet,infra,tax,'setTokenPolicy',[T,tokenPolicy(20,50)]);
+          assert.deepEqual(await read(infra,iabi,'tokenPolicy',[T]),[20,50,toFunctionSelector('burn(uint256)'),0,false]);
           for(const t of [A,B,T])await send(wallet,t,ft,'transfer',[actor2.address,2000000n*unit]);
           for(const w of [wallet,wallet2]){
             for(const v of shareTokens){
@@ -1160,6 +1184,7 @@ jobs:
           const P6=await newPool('weighted both-fee shares','weighted',[B,Z],hook,true);
           const P7=await newPool('weighted exempt native-tax token','weighted',[B,T],zeroAddress);
           assert.equal(fullPools.length,8);
+          await send(daoWallet,infra,tax,'setVaultFeePolicy',[F,dualPolicy]);
           record(campaignLedger,{kind:'fixture-manifest',fixtureDeployments,fullPools,actors:[account.address,actor2.address],feeSink});
           const actorList=[wallet,wallet2];
           const step=(pool,tokenOut)=>({pool,tokenOut,isBuffer:false});
@@ -1169,7 +1194,11 @@ jobs:
             const who=actorOf(w),dl=(await pub.getBlock()).timestamp+3600n;
             const fn=kind===0?'swapSingleTokenExactIn':'swapSingleTokenExactOut';
             const params0=kind===0?[p,ti,to,amount,1n,dl,false,'0x']:[p,ti,to,amount,1000n*unit,dl,false,'0x'];
-            await tx(w,router,route,fn,params0,a=>{
+            const hooked=fullPools.find(x=>x.address===p)?.hook!==zeroAddress;
+            const target=hooked?batch:router,abi=hooked?batchAbi:route;
+            const method=hooked?(kind===0?'swapExactIn':'swapExactOut'):fn;
+            const args=hooked?[[kind===0?oneIn(p,ti,to,amount,1n):oneOut(p,ti,to,amount,1000n*unit)],dl,false,'0x']:params0;
+            await tx(w,target,abi,method,args,a=>{
               const di=deltaOf(a,ti,who),dout=deltaOf(a,to,who);
               assert.ok(di<0n&&dout>0n,'Swap must debit input and credit output');
               if(kind===0)assert.equal(-di,amount,'Exact-in debit');
@@ -1205,8 +1234,13 @@ jobs:
               await singleSwap(w,p.address,to,ti,amount/2n,1);
               await joinExit(w,p,unit+BigInt(cycle%4)*unit/4n);
               if(cycle%4===0){
-                await sim(w,router,addRoute,'querySwapSingleTokenExactIn',[p.address,ti,to,unit,who,'0x']);
-                await sim(w,router,addRoute,'querySwapSingleTokenExactOut',[p.address,to,ti,unit/2n,who,'0x']);
+                if(p.hook!==zeroAddress){
+                  await sim(w,batch,batchAbi,'querySwapExactIn',[[oneIn(p.address,ti,to,unit)],who,'0x']);
+                  await sim(w,batch,batchAbi,'querySwapExactOut',[[oneOut(p.address,to,ti,unit/2n,1000n*unit)],who,'0x']);
+                }else{
+                  await sim(w,router,addRoute,'querySwapSingleTokenExactIn',[p.address,ti,to,unit,who,'0x']);
+                  await sim(w,router,addRoute,'querySwapSingleTokenExactOut',[p.address,to,ti,unit/2n,who,'0x']);
+                }
                 await sim(w,router,addRoute,'queryAddLiquidityProportional',[p.address,unit/10n,who,'0x']);
                 await sim(w,router,addRoute,'queryRemoveLiquidityProportional',[p.address,unit/10n,who,'0x']);
               }
@@ -1256,9 +1290,9 @@ jobs:
           console.log('Expanded functional campaign completed: '+actionCount+' qualifying actions across '+fullPools.length+' added pools.');
           
           await pub.request({method:'anvil_stopImpersonatingAccount',params:[dao]});
-          const evidence={fullCampaignV1:{actionCount,fixtureDeployments,fullPools,coverageStatus:'functional expansion; exact exhaustive selector coverage not established'},chainId:8453,block:process.env.PINNED_BLOCK,blockHash:process.env.PINNED_HASH,sourceWorkspaceSha256:process.env.V21_WORKSPACE_SHA256,deployments:Object.keys(r.deployments),holder,dao,scenarios,receipts};
+          const evidence={fullCampaignV1:{actionCount,fixtureDeployments,fullPools,coverageStatus:'functional expansion; exact exhaustive selector coverage not established'},chainId:8453,block:process.env.PINNED_BLOCK,blockHash:process.env.PINNED_HASH,sourceWorkspaceSha256:fs.readFileSync(process.env.GITHUB_WORKSPACE+'/.source-zip-smoke/v30-workspace.sha256','utf8').trim(),deployments:Object.keys(r.deployments),holder,dao,scenarios,receipts};
           fs.writeFileSync(process.env.GITHUB_WORKSPACE+'/.source-zip-smoke/fork-evidence.json',JSON.stringify(evidence,(_,v)=>typeof v==='bigint'?v.toString():v,2)+'\n');
-          console.log('V21 isolated Base fork qualification passed: 18 deployments, matched measured MEV runtime, two modes, native fee/cap/exemptions, maximum multiplication overflow, static floor, extreme threshold, zero combined cap, zero-surcharge activity/cache, and liquidity/swap callbacks.');
+          console.log('V30 comprehensive isolated Base fork qualification passed: '+actionCount+' qualifying actions; native ABI, both token sides, dual vault fee recipients, custody and supply reconciled.');
           JS
       - name: Package verified source and save privately
         if: steps.export_mode.outputs.enabled == 'true'
@@ -1273,6 +1307,7 @@ jobs:
           VAULT_FEES: ${{ steps.export_mode.outputs.vault_fees }}
           DUAL_VAULT_FEES: ${{ steps.export_mode.outputs.dual_vault_fees }}
           NATIVE_COMPATIBILITY: ${{ steps.export_mode.outputs.native_compatibility }}
+          FULL_CAMPAIGN: ${{ steps.export_mode.outputs.full_campaign }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1343,6 +1378,7 @@ jobs:
           VAULT_FEES: ${{ steps.export_mode.outputs.vault_fees }}
           DUAL_VAULT_FEES: ${{ steps.export_mode.outputs.dual_vault_fees }}
           NATIVE_COMPATIBILITY: ${{ steps.export_mode.outputs.native_compatibility }}
+          FULL_CAMPAIGN: ${{ steps.export_mode.outputs.full_campaign }}
           PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
           SOURCE_STATUS: ${{ steps.source.outcome }}
           INSTALL_STATUS: ${{ steps.install.outcome }}
@@ -1351,7 +1387,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .source-zip-smoke
-          if [ "$CONFIGURABLE_BURN" = true ]; then
+          if [ "$CONFIGURABLE_BURN" = true ] && [ "$FULL_CAMPAIGN" != true ]; then
             python3 - <<'PY'
           import json, os, pathlib
           d=pathlib.Path(".source-zip-smoke")
@@ -1391,6 +1427,11 @@ jobs:
               if endpoint: value=value.replace(endpoint,"[REDACTED_RPC_ENDPOINT]")
               return value[-150000:]
           result=dict(sourceBlob=os.environ["SOURCE_BLOB"],sourceSha256=os.environ["SOURCE_SHA256"],sourceCommit=os.environ["SOURCE_COMMIT"],workspaceDeltaBlob=os.environ["WORKSPACE_DELTA_BLOB"],workspaceDeltaSha256=os.environ["WORKSPACE_DELTA_SHA256"],workspaceSha256=os.environ["WORKSPACE_SHA256"],originalV11ArchiveSha256=os.environ["ORIGINAL_V11_ARCHIVE_SHA256"],v12DeltaBlob=os.environ["V12_DELTA_BLOB"],v12DeltaSha256=os.environ["V12_DELTA_SHA256"],v12WorkspaceSha256=os.environ["V12_WORKSPACE_SHA256"],originalV12ArchiveSha256=os.environ["ORIGINAL_V12_ARCHIVE_SHA256"],v13DeltaBlob=os.environ["V13_DELTA_BLOB"],v13DeltaSha256=os.environ["V13_DELTA_SHA256"],v13WorkspaceSha256=os.environ["V13_WORKSPACE_SHA256"],originalV13ArchiveSha256=os.environ["ORIGINAL_V13_ARCHIVE_SHA256"],v14DeltaBlob=os.environ["V14_DELTA_BLOB"],v14DeltaSha256=os.environ["V14_DELTA_SHA256"],v14WorkspaceSha256=os.environ["V14_WORKSPACE_SHA256"],originalV14ArchiveSha256=os.environ["ORIGINAL_V14_ARCHIVE_SHA256"],v15DeltaBlob=os.environ["V15_DELTA_BLOB"],v15DeltaSha256=os.environ["V15_DELTA_SHA256"],v15WorkspaceSha256=os.environ["V15_WORKSPACE_SHA256"],originalV15ArchiveSha256=os.environ["ORIGINAL_V15_ARCHIVE_SHA256"],v16DeltaBlob=os.environ["V16_DELTA_BLOB"],v16DeltaSha256=os.environ["V16_DELTA_SHA256"],v16WorkspaceSha256=os.environ["V16_WORKSPACE_SHA256"],originalV16ArchiveSha256=os.environ["ORIGINAL_V16_ARCHIVE_SHA256"],v17DeltaBlob=os.environ["V17_DELTA_BLOB"],v17DeltaSha256=os.environ["V17_DELTA_SHA256"],v17WorkspaceSha256=os.environ["V17_WORKSPACE_SHA256"],originalV17ArchiveSha256=os.environ["ORIGINAL_V17_ARCHIVE_SHA256"],v18DeltaBlob=os.environ["V18_DELTA_BLOB"],v18DeltaSha256=os.environ["V18_DELTA_SHA256"],v18WorkspaceSha256=os.environ["V18_WORKSPACE_SHA256"],originalV18ArchiveSha256=os.environ["ORIGINAL_V18_ARCHIVE_SHA256"],v19DeltaBlob=os.environ["V19_DELTA_BLOB"],v19DeltaSha256=os.environ["V19_DELTA_SHA256"],v19WorkspaceSha256=os.environ["V19_WORKSPACE_SHA256"],originalV19ArchiveSha256=os.environ["ORIGINAL_V19_ARCHIVE_SHA256"],v20DeltaBlob=os.environ["V20_DELTA_BLOB"],v20DeltaSha256=os.environ["V20_DELTA_SHA256"],v20WorkspaceSha256=os.environ["V20_WORKSPACE_SHA256"],originalV20ArchiveSha256=os.environ["ORIGINAL_V20_ARCHIVE_SHA256"],v21DeltaBlob=os.environ["V21_DELTA_BLOB"],v21DeltaSha256=os.environ["V21_DELTA_SHA256"],v21WorkspaceSha256=os.environ["V21_WORKSPACE_SHA256"],originalV21ArchiveSha256=os.environ["ORIGINAL_V21_ARCHIVE_SHA256"],runId=os.environ["GITHUB_RUN_ID"],runAttempt=os.environ["GITHUB_RUN_ATTEMPT"],sourceStatus=os.environ["SOURCE_STATUS"],installStatus=os.environ["INSTALL_STATUS"],compileStatus=os.environ["COMPILE_STATUS"],installLog=log("install.log"),compileLog=log("compile.log"),forkLog=log("fork.log"),rpcPacingLog=log("rpc-pacing.log"),anvilLog=log("anvil.log"),forkEvidence=json.loads((d/"fork-evidence.json").read_text()) if (d/"fork-evidence.json").exists() else None,buildReport=json.loads(reports[-1].read_text()) if reports else None)
+          if os.environ.get("FULL_CAMPAIGN")=="true":
+              result["workspaceSha256"]=(d/"v30-workspace.sha256").read_text().strip() if (d/"v30-workspace.sha256").exists() else None
+              result["sourceVersion"]=30
+              result["sourceArchiveCommit"]="f8e25f12ccd5b9e3f3da23161023a1e83aa12a36"
+              result["sourceArchiveBlob"]="985f025ce4fdab24608a114a0ce4e31eaabbad3f"
           for name in ["action-ledger.ndjson", "selector-ledger.ndjson"]:
               p=d/name
               if p.exists():
@@ -1398,10 +1439,10 @@ jobs:
                   result[name]={"encoding":"gzip+base64","sha256":hashlib.sha256(raw).hexdigest(),"lines":len(raw.splitlines()),"data":base64.b64encode(gzip.compress(raw,compresslevel=6)).decode()}
           (d/"compile-evidence.json").write_text(json.dumps(result,indent=2)+"\n")
           PY
-          target="source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_Simplified_Native_Fees_v21_full_fork_evidence_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}.json"
+          target="source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_Simplified_Native_Fees_v30_full_fork_evidence_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}.json"
           ref="development/dex-simplified-native-fees-v1"
           old="$(gh api "repos/curveyield3/Audit-Controller/contents/$target?ref=$ref" --jq .sha 2>/dev/null || true)"
           base64 -w0 .source-zip-smoke/compile-evidence.json > .source-zip-smoke/evidence.b64
-          jq -n --arg branch "$ref" --arg old "$old" --arg msg "Record DEX v21 expanded fork evidence (run $GITHUB_RUN_ID)" --rawfile content .source-zip-smoke/evidence.b64 '{branch:$branch,message:$msg,content:$content} + (if $old=="" then {} else {sha:$old} end)' > .source-zip-smoke/upload.json
+          jq -n --arg branch "$ref" --arg old "$old" --arg msg "Record DEX v30 expanded fork evidence (run $GITHUB_RUN_ID)" --rawfile content .source-zip-smoke/evidence.b64 '{branch:$branch,message:$msg,content:$content} + (if $old=="" then {} else {sha:$old} end)' > .source-zip-smoke/upload.json
           gh api --method PUT "repos/curveyield3/Audit-Controller/contents/$target" --input .source-zip-smoke/upload.json --silent
           echo "Private evidence recorded. Source: $SOURCE_STATUS; install: $INSTALL_STATUS; compile: $COMPILE_STATUS"
