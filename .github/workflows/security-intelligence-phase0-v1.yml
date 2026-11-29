@@ -165,7 +165,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/security-preflight/output/evidence"/work
       - name: Require source-bound inventory before claiming collection success
         id: accept
-        if: always() && steps.admit.outcome == 'success' && steps.scan.outcome != 'skipped'
+        if: always() && steps.summarize.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
