@@ -261,7 +261,7 @@ jobs:
                   bytes memory grant=abi.encodeWithSignature("setControllerAllocator(address,bool)",address(0x301),true);
                   vm.prank(CURATOR);c.submitCuratorAction(grant);
                   require(v.executableAt(grant)==block.timestamp+2 days,"timelock");
-                  vm.warp(block.timestamp+2 days);
+                  vm.warp(v.executableAt(grant));
                   c.executeCuratorAction(grant);
                   require(c.isAllocator(address(0x301))&&!v.isAllocator(address(0x301))&&v.executableAt(grant)==0,"allocator grant");
                   bytes memory revokeGrant=abi.encodeWithSignature("setControllerAllocator(address,bool)",address(0x301),false);
@@ -269,7 +269,7 @@ jobs:
                   vm.prank(SENTINEL);c.revokeCuratorAction(revokeGrant);
                   require(v.executableAt(revokeGrant)==0&&c.isAllocator(address(0x301)),"sentinel revoke");
                   bytes memory decrease=abi.encodeWithSignature("decreaseTimelock(bytes4,uint256)",sel,0);
-                  vm.prank(CURATOR);c.submitCuratorAction(decrease);vm.warp(block.timestamp+2 days);c.executeCuratorAction(decrease);
+                  vm.prank(CURATOR);c.submitCuratorAction(decrease);vm.warp(v.executableAt(decrease));c.executeCuratorAction(decrease);
                   action(revokeGrant);
                   require(!c.isAllocator(address(0x301)),"allocator removed");
                   action(abi.encodeWithSignature("setAdapterRegistry(address)",address(0)));
@@ -349,7 +349,7 @@ jobs:
               }
           }
           SOL
-          (cd "$ROOT" && forge test --fork-url http://127.0.0.1:8545 --match-contract FactoryRoleQualification -vv) 2>&1 | tee protected-vault-compile-evidence-v9/fork-test.log
+          (cd "$ROOT" && forge test --fork-url http://127.0.0.1:8545 --match-contract FactoryRoleQualification -vvv) 2>&1 | tee protected-vault-compile-evidence-v9/fork-test.log
       - name: Upload compilation and fork evidence
         if: always()
         uses: actions/upload-artifact@v4
