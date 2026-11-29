@@ -47,9 +47,6 @@ FROM phase0-scanner-tools
 # The archive admission job extracts a bounded, non-executable toolchain plan.
 # The plan, never the actual source ZIP, enters this trusted build job.
 COPY .preflight-plan/ ./toolchain-plan/
-# The trusted host writes this inert plan with a restrictive umask. Permit the
-# unprivileged, network-isolated scanner to read the image's copy only.
-RUN chmod -R a+rX /opt/preflight/toolchain-plan
 COPY security-intelligence-phase0/scripts/ ./scripts/
 RUN node ./scripts/install-source-toolchain-v1.mjs \
     /opt/preflight/toolchain-plan /opt/preflight/prepared-packages
