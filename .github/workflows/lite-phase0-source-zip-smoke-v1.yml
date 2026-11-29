@@ -76,32 +76,37 @@ jobs:
         id: export_mode
         run: |
           mode="$(jq -r '.mode' .github/smoke-trigger/lite-phase0-source-zip-smoke-v1.json)"
-          if [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ]; then
+          if [ "$mode" = "CONFIGURABLE_BURN_V27" ]; then
+            echo "configurable_burn=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configurable_burn=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ]; then
             echo "unified_tax=true" >> "$GITHUB_OUTPUT"
           else
             echo "unified_tax=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ]; then
+          if [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ]; then
             echo "liquidity_tax=true" >> "$GITHUB_OUTPUT"
           else
             echo "liquidity_tax=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ]; then
+          if [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ]; then
             echo "both_sides=true" >> "$GITHUB_OUTPUT"
           else
             echo "both_sides=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ]; then
+          if [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ]; then
             echo "native_hooks=true" >> "$GITHUB_OUTPUT"
           else
             echo "native_hooks=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ]; then
+          if [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ]; then
             echo "restore=true" >> "$GITHUB_OUTPUT"
           else
             echo "restore=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "EXPORT_VERIFIED_V21_SOURCE" ] || [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ]; then
+          if [ "$mode" = "EXPORT_VERIFIED_V21_SOURCE" ] || [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ] || [ "$mode" = "CONFIGURABLE_BURN_V27" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
@@ -465,6 +470,17 @@ jobs:
           gh api 'repos/curveyield3/Audit-Controller/contents/source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v26_unified_token_tax_patch.py?ref=55b3bcee94e7829d43010fbc403f30bfe74f3a7c' --jq .content | base64 --decode > .source-zip-smoke/v26-unified-token-tax-patch.py
           python3 .source-zip-smoke/v26-unified-token-tax-patch.py .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v26-workspace.sha256
           cp -a .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v26-source-snapshot
+      - name: Apply private V27 configurable burn changes
+        if: steps.export_mode.outputs.configurable_burn == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api 'repos/curveyield3/Audit-Controller/contents/source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v27_configurable_burn_patch.py?ref=3710f7935bddf63d6779827f5b009212338518aa' --jq .content | base64 --decode > .source-zip-smoke/v27-configurable-burn-patch.py
+          python3 .source-zip-smoke/v27-configurable-burn-patch.py .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v27-workspace.sha256
+          cp -a .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v27-source-snapshot
+          gh api 'repos/curveyield3/Audit-Controller/contents/source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v27_burn_qualification.mjs?ref=f30bde8be87f66584fc8b4fd330fdbcb5724dc0e' --jq .content | base64 --decode > .source-zip-smoke/v27-burn-qualification.mjs
       - name: Install locked compiler dependencies
         if: steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.restore == 'true'
         id: install
@@ -487,7 +503,7 @@ jobs:
           ln -s "$compiler_dir/node_modules/@openzeppelin/contracts" node_modules/@openzeppelin/contracts
           node -e 'const p=require("./node_modules/@openzeppelin/contracts/package.json"); if(p.version!=="5.4.0") process.exit(1); console.log("Resolved OpenZeppelin:",p.version)' >> "$GITHUB_WORKSPACE/.source-zip-smoke/install.log"
       - name: Compile restored upstream and native hook source without deployment
-        if: steps.export_mode.outputs.restore == 'true'
+        if: steps.export_mode.outputs.restore == 'true' && steps.export_mode.outputs.configurable_burn != 'true'
         env:
           PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
         shell: bash
@@ -501,82 +517,17 @@ jobs:
             grep -A 7 -E 'Error:|TypeError:|DeclarationError:|ParserError:|CompilerError:' "$GITHUB_WORKSPACE/.source-zip-smoke/v22-compile.log" | head -80 || true
             exit 1
           fi
-      - name: Package verified source and save privately
-        if: steps.export_mode.outputs.enabled == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
-          RESTORE_UPSTREAM: ${{ steps.export_mode.outputs.restore }}
-          NATIVE_HOOKS: ${{ steps.export_mode.outputs.native_hooks }}
-          BOTH_SIDES: ${{ steps.export_mode.outputs.both_sides }}
-          LIQUIDITY_TAX: ${{ steps.export_mode.outputs.liquidity_tax }}
-          UNIFIED_TAX: ${{ steps.export_mode.outputs.unified_tax }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import hashlib, os, pathlib, zipfile
-          root = pathlib.Path(".source-project/CurveYield_DEX_Simplified_Native_Fees_v5")
-          version = "26" if os.environ["UNIFIED_TAX"] == "true" else ("25" if os.environ["LIQUIDITY_TAX"] == "true" else ("24" if os.environ["BOTH_SIDES"] == "true" else ("23" if os.environ["NATIVE_HOOKS"] == "true" else ("22" if os.environ["RESTORE_UPSTREAM"] == "true" else "21"))))
-          if version in ("23", "24", "25", "26"): root = pathlib.Path(f".source-zip-smoke/v{version}-source-snapshot")
-          prefix = f"CurveYield_DEX_Simplified_Native_Fees_v{version}/"
-          out = pathlib.Path(f".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v{version}_source.zip")
-          expected = pathlib.Path(f".source-zip-smoke/v{version}-workspace.sha256").read_text().strip() if version in ("22", "23", "24", "25", "26") else os.environ["V21_WORKSPACE_SHA256"]
-          files = sorted(p for p in (root / "workspace").rglob("*") if p.is_file())
-          count = 312 if version in ("24", "25", "26") else 311
-          assert len(files) == count
-          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-              for p in files:
-                  info = zipfile.ZipInfo(prefix + p.relative_to(root).as_posix())
-                  info.compress_type = zipfile.ZIP_DEFLATED
-                  info.external_attr = 0o100644 << 16
-                  z.writestr(info, p.read_bytes(), compresslevel=9)
-          with zipfile.ZipFile(out) as z:
-              assert z.testzip() is None
-              names = sorted(z.namelist())
-              assert len(names) == count and len(set(names)) == count
-              manifest = "".join(f"{hashlib.sha256(z.read(n)).hexdigest()}  {n[len(prefix):]}\n" for n in names)
-              digest = hashlib.sha256(manifest.encode()).hexdigest()
-              assert digest == expected, digest
-          print(f"Verified packaged V{version} workspace:", len(names), "files; SHA256", digest)
-          PY
-          version=21
-          if [ "$RESTORE_UPSTREAM" = true ]; then version=22; fi
-          if [ "$NATIVE_HOOKS" = true ]; then version=23; fi
-          if [ "$BOTH_SIDES" = true ]; then version=24; fi
-          if [ "$LIQUIDITY_TAX" = true ]; then version=25; fi
-          if [ "$UNIFIED_TAX" = true ]; then version=26; fi
-          archive=".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v${version}_source.zip"
-          target="campaigns/CurveYield_DEX_Simplified_Native_Fees_v${version}_source.zip"
-          ref=development/dex-simplified-native-fees-v1
-          repo=curveyield3/Audit-Controller
-          sha256sum "$archive"
-          if existing="$(gh api "repos/$repo/contents/$target?ref=$ref" --jq .sha 2>.source-zip-smoke/export-lookup.err)"; then
-            [[ "$existing" =~ ^[0-9a-f]{40}$ ]]
-            blob="$existing"
-          else
-            if ! grep -q 'HTTP 404' .source-zip-smoke/export-lookup.err && ! printf '%s' "$existing" | grep -q '"status":"404"'; then
-              cat .source-zip-smoke/export-lookup.err >&2
-              exit 1
-            fi
-            base64 -w0 "$archive" > .source-zip-smoke/source-export.b64
-            jq -n --arg branch "$ref" --arg version "$version" --rawfile content .source-zip-smoke/source-export.b64 '{branch:$branch,message:("Archive exact verified DEX V"+$version+" source workspace"),content:$content}' > .source-zip-smoke/source-export.json
-            gh api --method PUT "repos/$repo/contents/$target" --input .source-zip-smoke/source-export.json > .source-zip-smoke/source-export-result.json
-            blob="$(jq -r .content.sha .source-zip-smoke/source-export-result.json)"
-            echo "Private archive commit: $(jq -r .commit.sha .source-zip-smoke/source-export-result.json)"
-          fi
-          gh api "repos/$repo/git/blobs/$blob" --jq .content | base64 --decode > .source-zip-smoke/verified-export.zip
-          cmp "$archive" .source-zip-smoke/verified-export.zip
-          echo "Private source ZIP verified byte-for-byte: $blob"
       - uses: foundry-rs/foundry-toolchain@v1
-        if: steps.export_mode.outputs.enabled != 'true'
+        if: steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.configurable_burn == 'true'
         with:
           version: stable
       - name: Compile, deploy and qualify V21 retained scoped checks plus expanded accounting qualification on an isolated Base fork
-        if: steps.export_mode.outputs.enabled != 'true'
+        if: steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.configurable_burn == 'true'
         id: compile
         env:
           PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
           RPC_BASE: ${{ secrets.RPC_BASE2 }}
+          CONFIGURABLE_BURN: ${{ steps.export_mode.outputs.configurable_burn }}
         shell: bash
         run: |
           set -euo pipefail
@@ -683,6 +634,11 @@ jobs:
           cast rpc anvil_setBalance "$DEPLOYER_ADDRESS" 0x3635c9adc5dea00000 --rpc-url "$BASE_RPC_URL" >/dev/null
           export MAX_FEE_PER_GAS_WEI="$(node -e 'const f=BigInt(process.argv[1]);process.stdout.write((f*3n+10000000n).toString())' "$(cast rpc eth_gasPrice --rpc-url "$BASE_RPC_URL" | jq -er 'select(type=="string" and test("^0x[0-9a-fA-F]+$"))')")"
           npm run ops:deploy-curveyield-dex-fresh 2>&1 | tee "$GITHUB_WORKSPACE/.source-zip-smoke/compile.log"
+          if [ "$CONFIGURABLE_BURN" = true ]; then
+            cp "$GITHUB_WORKSPACE/.source-zip-smoke/v27-burn-qualification.mjs" ./v27-burn-qualification.mjs
+            node ./v27-burn-qualification.mjs 2>&1 | tee "$GITHUB_WORKSPACE/.source-zip-smoke/fork.log"
+            exit 0
+          fi
           node --input-type=module 2>&1 <<'JS' | tee "$GITHUB_WORKSPACE/.source-zip-smoke/fork.log"
           import fs from 'node:fs';
           import assert from 'node:assert/strict';
@@ -1238,11 +1194,80 @@ jobs:
           fs.writeFileSync(process.env.GITHUB_WORKSPACE+'/.source-zip-smoke/fork-evidence.json',JSON.stringify(evidence,(_,v)=>typeof v==='bigint'?v.toString():v,2)+'\n');
           console.log('V21 isolated Base fork qualification passed: 18 deployments, matched measured MEV runtime, two modes, native fee/cap/exemptions, maximum multiplication overflow, static floor, extreme threshold, zero combined cap, zero-surcharge activity/cache, and liquidity/swap callbacks.');
           JS
+      - name: Package verified source and save privately
+        if: steps.export_mode.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+          RESTORE_UPSTREAM: ${{ steps.export_mode.outputs.restore }}
+          NATIVE_HOOKS: ${{ steps.export_mode.outputs.native_hooks }}
+          BOTH_SIDES: ${{ steps.export_mode.outputs.both_sides }}
+          LIQUIDITY_TAX: ${{ steps.export_mode.outputs.liquidity_tax }}
+          UNIFIED_TAX: ${{ steps.export_mode.outputs.unified_tax }}
+          CONFIGURABLE_BURN: ${{ steps.export_mode.outputs.configurable_burn }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, os, pathlib, zipfile
+          root = pathlib.Path(".source-project/CurveYield_DEX_Simplified_Native_Fees_v5")
+          version = "27" if os.environ["CONFIGURABLE_BURN"] == "true" else ("26" if os.environ["UNIFIED_TAX"] == "true" else ("25" if os.environ["LIQUIDITY_TAX"] == "true" else ("24" if os.environ["BOTH_SIDES"] == "true" else ("23" if os.environ["NATIVE_HOOKS"] == "true" else ("22" if os.environ["RESTORE_UPSTREAM"] == "true" else "21")))))
+          if version in ("23", "24", "25", "26", "27"): root = pathlib.Path(f".source-zip-smoke/v{version}-source-snapshot")
+          prefix = f"CurveYield_DEX_Simplified_Native_Fees_v{version}/"
+          out = pathlib.Path(f".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v{version}_source.zip")
+          expected = pathlib.Path(f".source-zip-smoke/v{version}-workspace.sha256").read_text().strip() if version in ("22", "23", "24", "25", "26", "27") else os.environ["V21_WORKSPACE_SHA256"]
+          files = sorted(p for p in (root / "workspace").rglob("*") if p.is_file())
+          count = 312 if version in ("24", "25", "26", "27") else 311
+          assert len(files) == count
+          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+              for p in files:
+                  info = zipfile.ZipInfo(prefix + p.relative_to(root).as_posix())
+                  info.compress_type = zipfile.ZIP_DEFLATED
+                  info.external_attr = 0o100644 << 16
+                  z.writestr(info, p.read_bytes(), compresslevel=9)
+          with zipfile.ZipFile(out) as z:
+              assert z.testzip() is None
+              names = sorted(z.namelist())
+              assert len(names) == count and len(set(names)) == count
+              manifest = "".join(f"{hashlib.sha256(z.read(n)).hexdigest()}  {n[len(prefix):]}\n" for n in names)
+              digest = hashlib.sha256(manifest.encode()).hexdigest()
+              assert digest == expected, digest
+          print(f"Verified packaged V{version} workspace:", len(names), "files; SHA256", digest)
+          PY
+          version=21
+          if [ "$RESTORE_UPSTREAM" = true ]; then version=22; fi
+          if [ "$NATIVE_HOOKS" = true ]; then version=23; fi
+          if [ "$BOTH_SIDES" = true ]; then version=24; fi
+          if [ "$LIQUIDITY_TAX" = true ]; then version=25; fi
+          if [ "$UNIFIED_TAX" = true ]; then version=26; fi
+          if [ "$CONFIGURABLE_BURN" = true ]; then version=27; fi
+          archive=".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v${version}_source.zip"
+          target="campaigns/CurveYield_DEX_Simplified_Native_Fees_v${version}_source.zip"
+          ref=development/dex-simplified-native-fees-v1
+          repo=curveyield3/Audit-Controller
+          sha256sum "$archive"
+          if existing="$(gh api "repos/$repo/contents/$target?ref=$ref" --jq .sha 2>.source-zip-smoke/export-lookup.err)"; then
+            [[ "$existing" =~ ^[0-9a-f]{40}$ ]]
+            blob="$existing"
+          else
+            if ! grep -q 'HTTP 404' .source-zip-smoke/export-lookup.err && ! printf '%s' "$existing" | grep -q '"status":"404"'; then
+              cat .source-zip-smoke/export-lookup.err >&2
+              exit 1
+            fi
+            base64 -w0 "$archive" > .source-zip-smoke/source-export.b64
+            jq -n --arg branch "$ref" --arg version "$version" --rawfile content .source-zip-smoke/source-export.b64 '{branch:$branch,message:("Archive exact verified DEX V"+$version+" source workspace"),content:$content}' > .source-zip-smoke/source-export.json
+            gh api --method PUT "repos/$repo/contents/$target" --input .source-zip-smoke/source-export.json > .source-zip-smoke/source-export-result.json
+            blob="$(jq -r .content.sha .source-zip-smoke/source-export-result.json)"
+            echo "Private archive commit: $(jq -r .commit.sha .source-zip-smoke/source-export-result.json)"
+          fi
+          gh api "repos/$repo/git/blobs/$blob" --jq .content | base64 --decode > .source-zip-smoke/verified-export.zip
+          cmp "$archive" .source-zip-smoke/verified-export.zip
+          echo "Private source ZIP verified byte-for-byte: $blob"
       - name: Preserve private fork qualification evidence
-        if: ${{ always() && steps.export_mode.outputs.enabled != 'true' }}
+        if: ${{ always() && (steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.configurable_burn == 'true') }}
         env:
           GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
           RPC_BASE: ${{ secrets.RPC_BASE2 }}
+          CONFIGURABLE_BURN: ${{ steps.export_mode.outputs.configurable_burn }}
           PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
           SOURCE_STATUS: ${{ steps.source.outcome }}
           INSTALL_STATUS: ${{ steps.install.outcome }}
@@ -1251,6 +1276,29 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .source-zip-smoke
+          if [ "$CONFIGURABLE_BURN" = true ]; then
+            python3 - <<'PY'
+          import json, os, pathlib
+          d=pathlib.Path(".source-zip-smoke")
+          def read(name):
+              p=d/name
+              return p.read_text(errors="replace") if p.exists() else None
+          def log(name):
+              s=read(name)
+              if s is None: return None
+              endpoint=os.environ.get("RPC_BASE","")
+              return (s.replace(endpoint,"[REDACTED_RPC_ENDPOINT]") if endpoint else s)[-150000:]
+          e=read("v27-burn-evidence.json")
+          record=dict(version=27,runId=os.environ["GITHUB_RUN_ID"],sourceStatus=os.environ["SOURCE_STATUS"],installStatus=os.environ["INSTALL_STATUS"],compileStatus=os.environ["COMPILE_STATUS"],workspaceSha256=read("v27-workspace.sha256"),forkEvidence=json.loads(e) if e else None,compileLog=log("compile.log"),forkLog=log("fork.log"))
+          (d/"v27-private-evidence.json").write_text(json.dumps(record,indent=2)+"\n")
+          PY
+            target="source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v27_burn_evidence_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}.json"
+            base64 -w0 .source-zip-smoke/v27-private-evidence.json > .source-zip-smoke/evidence.b64
+            jq -n --arg branch "development/dex-simplified-native-fees-v1" --arg msg "Record DEX V27 scoped burn qualification evidence" --rawfile content .source-zip-smoke/evidence.b64 '{branch:$branch,message:$msg,content:$content}' > .source-zip-smoke/upload.json
+            gh api --method PUT "repos/curveyield3/Audit-Controller/contents/$target" --input .source-zip-smoke/upload.json --silent
+            echo "Private V27 evidence recorded."
+            exit 0
+          fi
           python3 - <<'PY'
           import os, json, pathlib, base64, gzip, hashlib
           d=pathlib.Path(".source-zip-smoke")
