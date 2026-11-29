@@ -150,7 +150,7 @@ jobs:
       - name: Qualify requested factory and controller changes on live Fraxtal fork
         shell: bash
         env:
-          RPC_FRAXTAL: ${{ secrets.RPC_FRAXTAL }}
+          RPC_FRAXTAL: https://rpc.frax.com
         run: |
           set -euo pipefail
           ROOT="$RUNNER_TEMP/curveyield-protected-vault"
@@ -208,7 +208,7 @@ jobs:
           interface AdapterFactory { function createAdapter(address,address,uint8) external returns(address); }
           contract FactoryRoleQualification {
               Vm constant vm=Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
-              address constant ASSET=0xFc00000000000000000000000000000000000001;
+              address constant ASSET=address(bytes20(hex"fc00000000000000000000000000000000000001"));
               address constant OWNER=address(0x101);
               address constant CURATOR=address(0x102);
               address constant ALLOCATOR=address(0x103);
@@ -322,7 +322,7 @@ jobs:
                   action(abi.encodeWithSignature("increaseAbsoluteCap(bytes,uint256)",idData,amount*2));
                   action(abi.encodeWithSignature("increaseRelativeCap(bytes,uint256)",idData,1e18));
                   require(v.isAdapter(adapter)&&v.absoluteCap(id)==amount*2&&v.relativeCap(id)==1e18,"adapter caps");
-                  vm.prank(ALLOCATOR);c.setMaxRate(v.maxRate());
+                  uint256 rate=v.maxRate();vm.prank(ALLOCATOR);c.setMaxRate(rate);
                   vm.prank(ALLOCATOR);c.setLiquidityAdapterAndData(adapter,"");
                   require(v.liquidityAdapter()==adapter,"liquidity adapter");
                   vm.prank(ALLOCATOR);c.setLiquidityAdapterAndData(address(0),"");
