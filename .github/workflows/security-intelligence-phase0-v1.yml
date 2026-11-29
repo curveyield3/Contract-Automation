@@ -156,8 +156,16 @@ jobs:
         run: |
           set -euo pipefail
           exec >"$RUNNER_TEMP/security-preflight/logs/summary.log" 2>&1
-          test -z "$(find "$RUNNER_TEMP/security-preflight/output" -type l -print -quit)"
-          mkdir -p "$RUNNER_TEMP/security-preflight/output/evidence"
+          output="$RUNNER_TEMP/security-preflight/output"
+          test ! -L "$output"
+          test ! -L "$output/evidence"
+          mkdir -p "$output/evidence"
+          # npm legitimately creates symlinks under the extracted compilation workspace.
+          # Discard that workspace without following symlinks before reading any reports.
+          rm -rf -- "$output/evidence/work"
+          test -z "$(find "$output/evidence" -maxdepth 1 ! -type d ! -type f -print -quit)"
+          test -z "$(find "$output/evidence" -mindepth 1 -maxdepth 1 -type d -name '*.json' -print -quit)"
+          test -z "$(find "$output/evidence" -mindepth 1 -maxdepth 1 -type d -name '*.md' -print -quit)"
           cp .preflight-plan/toolchain-plan.json "$RUNNER_TEMP/security-preflight/output/evidence"/TOOLCHAIN_REQUIREMENTS_v1.json
           node security-intelligence-phase0/scripts/standalone-preflight-summary-v1.mjs \
             "$RUNNER_TEMP/security-preflight/output/evidence" "$RUNNER_TEMP/security-preflight/input/request.json"
@@ -275,15 +283,36 @@ jobs:
           status.update({"collectorCommit":os.environ["GITHUB_SHA"],"runId":os.environ["GITHUB_RUN_ID"],"runAttempt":os.environ["GITHUB_RUN_ATTEMPT"],"source":req["source"]})
           (dest/"status.json").write_text(json.dumps(status,indent=2)+"\n")
           output=work/"output"
-          if output.exists():
-              assert not any(p.is_symlink() for p in output.rglob("*")), "UNSAFE_OUTPUT_SYMLINK"
-              for p in sorted((output/"evidence").glob("*")):
-                  if p.is_file() and re.fullmatch(r"[A-Za-z0-9_.-]+\.(json|md)",p.name):
+          # Only inspect the named report directories and regular report files.
+          # Never traverse the extracted source/build workspace or follow a link.
+          rejected=[]
+          if output.is_symlink():
+              rejected.append("UNSAFE_OUTPUT_DIRECTORY")
+          elif output.is_dir():
+              evidence=output/"evidence"
+              if evidence.is_symlink():
+                  rejected.append("UNSAFE_EVIDENCE_DIRECTORY")
+              elif evidence.is_dir():
+                  for p in sorted(evidence.glob("*")):
+                      if not re.fullmatch(r"[A-Za-z0-9_.-]+\.(json|md)",p.name):
+                          continue
+                      if p.is_symlink() or not p.is_file():
+                          rejected.append("UNSAFE_EVIDENCE_ENTRY")
+                          continue
                       shutil.copyfile(p,dest/p.name)
-              p=output/"semgrep-review/SEMGREP_v1.json"
-              if p.is_file():
-                  (dest/"semgrep-review").mkdir(exist_ok=True)
-                  shutil.copyfile(p,dest/"semgrep-review"/p.name)
+              semgrep=output/"semgrep-review"
+              if semgrep.is_symlink():
+                  rejected.append("UNSAFE_SEMGREP_DIRECTORY")
+              elif semgrep.is_dir():
+                  p=semgrep/"SEMGREP_v1.json"
+                  if p.is_symlink():
+                      rejected.append("UNSAFE_SEMGREP_ENTRY")
+                  elif p.is_file():
+                      (dest/"semgrep-review").mkdir(exist_ok=True)
+                      shutil.copyfile(p,dest/"semgrep-review"/p.name)
+          if rejected:
+              status["evidenceSafetyRejections"]=sorted(set(rejected))
+              (dest/"status.json").write_text(json.dumps(status,indent=2)+"\n")
           for p in sorted((work/"logs").glob("*.log")):
               if p.is_file() and not p.is_symlink():
                   (dest/"diagnostics").mkdir(exist_ok=True)
@@ -328,4 +357,5 @@ jobs:
               actual=api("GET",repo+"/contents/"+urllib.parse.quote(row["path"],safe="/")+"?ref="+commit)["sha"]
               assert actual==row["sha"], "PRIVATE_EVIDENCE_READBACK_MISMATCH"
           print("Private evidence published and read-back verified at commit "+commit)
+          if rejected: raise RuntimeError("UNSAFE_REPORT_ENTRIES_EXCLUDED; private diagnostics retained")
           PY
