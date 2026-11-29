@@ -147,7 +147,210 @@ jobs:
           PY
           cp -a "$ROOT/out" "protected-vault-compile-evidence-v9/foundry-out"
           cp "$ROOT/src/CurveYieldProtectedVaultFactory-v2.sol" protected-vault-compile-evidence-v9/
-      - name: Upload compile-only evidence
+      - name: Qualify requested factory and controller changes on live Fraxtal fork
+        shell: bash
+        env:
+          RPC_FRAXTAL: ${{ secrets.RPC_FRAXTAL }}
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/curveyield-protected-vault"
+          : "${RPC_FRAXTAL:?RPC_FRAXTAL required}"
+          test "$(cast chain-id --rpc-url "$RPC_FRAXTAL")" = "252"
+          PIN=$(cast block-number --rpc-url "$RPC_FRAXTAL")
+          HASH=$(cast block "$PIN" --field hash --rpc-url "$RPC_FRAXTAL")
+          echo "Fraxtal pinned block=$PIN hash=$HASH" | tee protected-vault-compile-evidence-v9/fork-provenance.txt
+          anvil --fork-url "$RPC_FRAXTAL" --fork-block-number "$PIN" --chain-id 252 --port 8545 > "$RUNNER_TEMP/fraxtal-anvil.log" 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do cast chain-id --rpc-url http://127.0.0.1:8545 >/dev/null 2>&1 && break; sleep 1; done
+          test "$(cast chain-id --rpc-url http://127.0.0.1:8545)" = "252"
+          test "$(cast block "$PIN" --field hash --rpc-url http://127.0.0.1:8545)" = "$HASH"
+          mkdir -p "$ROOT/test"
+          cat > "$ROOT/test/FactoryRoleQualification.t.sol" <<'SOL'
+          // SPDX-License-Identifier: MIT
+          pragma solidity 0.8.28;
+          import "../src/CurveYieldProtectedVaultFactory-v2.sol";
+          interface Vm {
+              function deal(address,uint256) external;
+              function prank(address) external;
+              function warp(uint256) external;
+              function addr(uint256) external returns(address);
+              function sign(uint256,bytes32) external returns(uint8,bytes32,bytes32);
+          }
+          interface Native is IVaultV2CY {
+              function isAllocator(address) external view returns(bool);
+              function isSentinel(address) external view returns(bool);
+              function name() external view returns(string memory);
+              function symbol() external view returns(string memory);
+              function totalAssets() external view returns(uint256);
+              function maxRate() external view returns(uint64);
+              function liquidityAdapter() external view returns(address);
+              function allocation(bytes32) external view returns(uint256);
+              function absoluteCap(bytes32) external view returns(uint256);
+              function relativeCap(bytes32) external view returns(uint256);
+              function isAdapter(address) external view returns(bool);
+              function approve(address,uint256) external returns(bool);
+              function transferFrom(address,address,uint256) external returns(bool);
+              function allowance(address,address) external view returns(uint256);
+              function deposit(uint256,address) external returns(uint256);
+              function mint(uint256,address) external returns(uint256);
+              function withdraw(uint256,address,address) external returns(uint256);
+              function redeem(uint256,address,address) external returns(uint256);
+              function previewDeposit(uint256) external view returns(uint256);
+              function previewMint(uint256) external view returns(uint256);
+              function forceDeallocate(address,bytes calldata,uint256,address) external returns(uint256);
+              function DOMAIN_SEPARATOR() external view returns(bytes32);
+              function nonces(address) external view returns(uint256);
+              function permit(address,address,uint256,uint256,uint8,bytes32,bytes32) external;
+              function multicall(bytes[] calldata) external;
+          }
+          interface Token { function balanceOf(address) external view returns(uint256); function transfer(address,uint256) external returns(bool); function approve(address,uint256) external returns(bool); }
+          interface AdapterFactory { function createAdapter(address,address,uint8) external returns(address); }
+          contract FactoryRoleQualification {
+              Vm constant vm=Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+              address constant ASSET=0xFc00000000000000000000000000000000000001;
+              address constant OWNER=address(0x101);
+              address constant CURATOR=address(0x102);
+              address constant ALLOCATOR=address(0x103);
+              address constant SENTINEL=address(0x104);
+              address constant PERF=address(0x105);
+              address constant MGMT=address(0x106);
+              address constant HOLDER=address(bytes20(hex"9f2b20a772246960810045905b7daccf960ee288"));
+              address constant AF=address(bytes20(hex"3d36d5a098881e34d391b01032126c1ee802b31c"));
+              address constant MARKET=address(bytes20(hex"032578d99b1070682a5e171012be1756a50a17d4"));
+              CurveYieldProtectedVaultFactory f;
+              CurveYieldProtectedVaultController c;
+              Native v;
+              receive() external payable {}
+              function setUp() public {
+                  require(block.chainid==252,"chain");
+                  require(address(0x711bCE12269a3a496eFaABB8B9AD5A4485E08A24).code.length!=0,"native factory");
+                  vm.deal(address(this),10 ether);
+                  f=new CurveYieldProtectedVaultFactory(address(this),1 ether);
+                  (address vv,address cc)=f.createVault{value:1 ether}(ASSET,OWNER,CURATOR,ALLOCATOR,SENTINEL,PERF,MGMT,1e17,1e16,"Qualification","qCY",bytes32(uint256(1)));
+                  c=CurveYieldProtectedVaultController(cc);v=Native(vv);
+              }
+              function action(bytes memory a) internal {vm.prank(CURATOR);c.submitCuratorAction(a);c.executeCuratorAction(a);}
+              function testCreationRolesAndOwnership() public {
+                  require(c.initialized() && c.operator()==OWNER && c.curator()==CURATOR,"controller roles");
+                  require(c.isAllocator(ALLOCATOR)&&c.isSentinel(SENTINEL),"local roles");
+                  require(v.owner()==address(c)&&v.curator()==address(c),"native permanent roles");
+                  require(v.isAllocator(address(c))&&!v.isAllocator(ALLOCATOR)&&!v.isSentinel(SENTINEL),"native separation");
+                  require(c.operatorRecipient()==PERF&&c.managementOperatorRecipient()==MGMT,"fee recipients");
+                  require(v.performanceFee()==c.totalPerformanceFeeWad()&&v.managementFee()==c.managementFeePerSecondFor(1e16),"initial fees");
+                  require(v.performanceFeeRecipient()==address(c.performanceFeeCustody())&&v.managementFeeRecipient()==address(c.managementFeeCustody()),"fee custody");
+                  (address vv,address cc)=f.createVault{value:1 ether}(ASSET,address(0x201),address(0x202),address(0x203),address(0x204),PERF,MGMT,2e16,2e15,"Second","q2",bytes32(uint256(1)));
+                  require(vv!=address(v)&&cc!=address(c)&&Native(vv).owner()==cc,"independent vault");
+                  vm.prank(OWNER);c.setCurator(address(0x205));
+                  require(c.curator()==address(0x205)&&v.curator()==address(c),"local curator change");
+                  vm.prank(OWNER);c.setSentinel(address(0x206),true);
+                  require(c.isSentinel(address(0x206))&&!v.isSentinel(address(0x206)),"local sentinel change");
+                  vm.prank(OWNER);c.proposeOperator(address(0x207));
+                  vm.prank(address(0x207));c.acceptOperator();
+                  require(c.operator()==address(0x207)&&v.owner()==address(c),"ownership transfer");
+                  bytes[] memory batch=new bytes[](2);
+                  batch[0]=abi.encodeCall(c.setVaultName,("Renamed"));
+                  batch[1]=abi.encodeCall(c.setVaultSymbol,("qNEW"));
+                  vm.prank(address(0x207));c.multicall(batch);
+                  require(keccak256(bytes(v.name()))==keccak256("Renamed")&&keccak256(bytes(v.symbol()))==keccak256("qNEW"),"metadata");
+                  require(abi.decode(c.readVault(abi.encodeCall(v.owner,())),(address))==address(c),"readVault");
+              }
+              function testCuratorQueueAndSentinel() public {
+                  bytes4 sel=bytes4(keccak256("setControllerAllocator(address,bool)"));
+                  action(abi.encodeWithSignature("increaseTimelock(bytes4,uint256)",sel,2 days));
+                  bytes memory grant=abi.encodeWithSignature("setControllerAllocator(address,bool)",address(0x301),true);
+                  vm.prank(CURATOR);c.submitCuratorAction(grant);
+                  require(v.executableAt(grant)==block.timestamp+2 days,"timelock");
+                  vm.warp(block.timestamp+2 days);
+                  c.executeCuratorAction(grant);
+                  require(c.isAllocator(address(0x301))&&!v.isAllocator(address(0x301))&&v.executableAt(grant)==0,"allocator grant");
+                  bytes memory revokeGrant=abi.encodeWithSignature("setControllerAllocator(address,bool)",address(0x301),false);
+                  vm.prank(CURATOR);c.submitCuratorAction(revokeGrant);
+                  vm.prank(SENTINEL);c.revokeCuratorAction(revokeGrant);
+                  require(v.executableAt(revokeGrant)==0&&c.isAllocator(address(0x301)),"sentinel revoke");
+                  bytes memory decrease=abi.encodeWithSignature("decreaseTimelock(bytes4,uint256)",sel,0);
+                  vm.prank(CURATOR);c.submitCuratorAction(decrease);vm.warp(block.timestamp+2 days);c.executeCuratorAction(decrease);
+                  action(revokeGrant);
+                  require(!c.isAllocator(address(0x301)),"allocator removed");
+                  action(abi.encodeWithSignature("setAdapterRegistry(address)",address(0)));
+                  action(abi.encodeWithSignature("setReceiveSharesGate(address)",address(0)));
+                  action(abi.encodeWithSignature("setSendSharesGate(address)",address(0)));
+                  action(abi.encodeWithSignature("setReceiveAssetsGate(address)",address(0)));
+                  action(abi.encodeWithSignature("setSendAssetsGate(address)",address(0)));
+                  action(abi.encodeWithSignature("abdicate(bytes4)",bytes4(keccak256("setSendSharesGate(address)"))));
+                  require(v.abdicated(bytes4(keccak256("setSendSharesGate(address)"))),"abdicate");
+              }
+              function testFees() public {
+                  vm.prank(OWNER);c.setOperatorPerformanceFee(2e17);
+                  vm.prank(OWNER);c.setOperatorManagementFee(2e16);
+                  require(v.performanceFee()==c.totalFeeFor(2e17)&&v.managementFee()==c.managementFeePerSecondFor(2e16),"updated fees");
+                  vm.prank(OWNER);c.setOperatorFeeRecipient(address(0x401));
+                  vm.prank(OWNER);c.setOperatorManagementFeeRecipient(address(0x402));
+                  require(c.operatorRecipient()==address(0x401)&&c.managementOperatorRecipient()==address(0x402),"updated recipients");
+                  c.scheduleProtocolFeeRates(1e15,100,1e14,100);c.cancelProtocolFeeRates();
+                  c.scheduleProtocolFeeRates(1e15,100,1e14,100);vm.warp(block.timestamp+90 days);c.executeProtocolFeeRates();
+                  require(v.performanceFee()==c.totalFeeFor(2e17)&&v.managementFee()==c.managementFeePerSecondFor(2e16),"scheduled fee policy");
+                  c.distribute();
+                  c.setVaultCreationFeeWei(0);
+                  require(c.vaultCreationFeeWei()==0,"existing fee setter");
+                  c.setProtocolFeeRecipient(address(0x403));c.transferGovernance(address(0x404));
+                  require(c.protocolRecipient()==address(0x403)&&c.governance()==address(0x404),"protocol roles");
+              }
+              function testNativeUserAndAdapterLifecycle() public {
+                  uint256 amount=1e14;
+                  address user=vm.addr(0x12345);
+                  require(Token(ASSET).balanceOf(HOLDER)>=amount*2,"fork holder balance");
+                  vm.prank(HOLDER);require(Token(ASSET).transfer(user,amount*2),"fork funding");
+                  vm.prank(user);require(Token(ASSET).approve(address(v),type(uint256).max),"asset approval");
+                  vm.prank(user);uint256 shares=v.deposit(amount,user);
+                  require(shares!=0&&v.balanceOf(user)==shares,"deposit");
+                  vm.prank(user);v.mint(shares/10,user);
+                  vm.prank(user);require(v.transfer(address(0x501),shares/100),"share transfer");
+                  vm.prank(user);require(v.approve(address(0x502),shares/100),"share approve");
+                  vm.prank(address(0x502));require(v.transferFrom(user,address(0x503),shares/100),"share transferFrom");
+                  uint256 deadline=block.timestamp+1 days;
+                  bytes32 permitHash=keccak256("Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)");
+                  bytes32 digest=keccak256(abi.encodePacked(hex"1901",v.DOMAIN_SEPARATOR(),keccak256(abi.encode(permitHash,user,address(0x504),shares/100,v.nonces(user),deadline))));
+                  (uint8 pv,bytes32 pr,bytes32 ps)=vm.sign(0x12345,digest);
+                  v.permit(user,address(0x504),shares/100,deadline,pv,pr,ps);
+                  require(v.allowance(user,address(0x504))==shares/100,"permit");
+                  bytes[] memory batch=new bytes[](1);batch[0]=abi.encodeCall(v.approve,(address(0x505),shares/100));vm.prank(user);v.multicall(batch);
+                  require(v.allowance(user,address(0x505))==shares/100,"native multicall");
+                  address adapter=AdapterFactory(AF).createAdapter(address(v),MARKET,2);
+                  action(abi.encodeWithSignature("addAdapter(address)",adapter));
+                  bytes memory idData=abi.encode("this",adapter);bytes32 id=keccak256(idData);
+                  action(abi.encodeWithSignature("increaseAbsoluteCap(bytes,uint256)",idData,amount*2));
+                  action(abi.encodeWithSignature("increaseRelativeCap(bytes,uint256)",idData,1e18));
+                  require(v.isAdapter(adapter)&&v.absoluteCap(id)==amount*2&&v.relativeCap(id)==1e18,"adapter caps");
+                  vm.prank(ALLOCATOR);c.setMaxRate(v.maxRate());
+                  vm.prank(ALLOCATOR);c.setLiquidityAdapterAndData(adapter,"");
+                  require(v.liquidityAdapter()==adapter,"liquidity adapter");
+                  vm.prank(ALLOCATOR);c.setLiquidityAdapterAndData(address(0),"");
+                  vm.prank(ALLOCATOR);c.allocate(adapter,"",amount/2);
+                  require(v.allocation(id)>0,"real allocation");
+                  vm.prank(SENTINEL);c.deallocate(adapter,"",amount/10);
+                  action(abi.encodeWithSignature("setForceDeallocatePenalty(address,uint256)",adapter,0));
+                  vm.prank(user);v.forceDeallocate(adapter,"",amount/10,user);
+                  vm.prank(SENTINEL);c.decreaseCap(abi.encodeWithSignature("decreaseAbsoluteCap(bytes,uint256)",idData,amount));
+                  vm.prank(SENTINEL);c.decreaseCap(abi.encodeWithSignature("decreaseRelativeCap(bytes,uint256)",idData,8e17));
+                  require(v.absoluteCap(id)==amount&&v.relativeCap(id)==8e17,"cap decreases");
+                  vm.prank(user);v.withdraw(amount/100,user,user);
+                  vm.prank(user);v.redeem(shares/100,user,user);
+                  v.accrueInterest();c.distribute();
+                  // Removing an adapter is a native curator action; verify on a fresh, unallocated adapter-free vault.
+                  (address vv,address cc)=f.createVault{value:1 ether}(ASSET,OWNER,CURATOR,ALLOCATOR,SENTINEL,PERF,MGMT,1e17,1e16,"Removal","qR",bytes32(uint256(2)));
+                  address a2=AdapterFactory(AF).createAdapter(vv,MARKET,2);
+                  CurveYieldProtectedVaultController c2=CurveYieldProtectedVaultController(cc);
+                  bytes memory add=abi.encodeWithSignature("addAdapter(address)",a2);
+                  vm.prank(CURATOR);c2.submitCuratorAction(add);c2.executeCuratorAction(add);
+                  bytes memory remove=abi.encodeWithSignature("removeAdapter(address)",a2);
+                  vm.prank(CURATOR);c2.submitCuratorAction(remove);c2.executeCuratorAction(remove);
+                  require(!Native(vv).isAdapter(a2),"remove adapter");
+              }
+          }
+          SOL
+          (cd "$ROOT" && forge test --fork-url http://127.0.0.1:8545 --match-contract FactoryRoleQualification -vv) 2>&1 | tee protected-vault-compile-evidence-v9/fork-test.log
+      - name: Upload compilation and fork evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
