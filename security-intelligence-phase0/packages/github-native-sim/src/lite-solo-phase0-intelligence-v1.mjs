@@ -101,7 +101,9 @@ async function detectProjectRoot(extractRoot){
     const hasVendor=child.some(f=>f.startsWith(prefix+'vendor/'));
     const depth=rel?rel.split('/').length:0;
     const score=(hasFoundry?240:0)+(hasPkg?120:0)+(hasLock?110:0)+(hasContracts?100:0)+(hasHardhat?70:0)+(hasTooling?60:0)+(hasVendor?40:0)+Math.min(sol,80)-depth;
-    scored.push({relativePath:rel||'.',score,solidityFiles:sol,hasFoundry,hasPkg,hasLock,hasHardhat,hasContracts,hasTooling,hasVendor});
+    // Match the trusted toolchain planner: vendored dependencies are not the primary project when first-party roots exist.
+    const dependencyCandidate=rel.split('/').some(part=>['vendor','lib','dependencies','node_modules'].includes(part));
+    scored.push({relativePath:rel||'.',score,solidityFiles:sol,hasFoundry,hasPkg,hasLock,hasHardhat,hasContracts,hasTooling,hasVendor,dependencyCandidate});
   }
   // An explicit deployment profile is a stronger project-root declaration than
   // nested foundry.toml discovery. Prefer its Hardhat package wrapper, which
@@ -116,10 +118,10 @@ async function detectProjectRoot(extractRoot){
     const absolute=winner.relativePath==='.'?extractRoot:path.join(extractRoot,...winner.relativePath.split('/'));
     return{absolute,relativePath:winner.relativePath,candidates:scored.sort((a,b)=>b.score-a.score).slice(0,10)};
   }
-  scored.sort((a,b)=>b.score-a.score||b.solidityFiles-a.solidityFiles||a.relativePath.localeCompare(b.relativePath));
+  scored.sort((a,b)=>Number(a.dependencyCandidate)-Number(b.dependencyCandidate)||b.score-a.score||b.solidityFiles-a.solidityFiles||a.relativePath.localeCompare(b.relativePath));
   if(!scored.length)throw new Error('unable to detect Solidity project root from archive');
   const winner=scored[0];
-  if(scored[1]&&winner.score===scored[1].score&&winner.solidityFiles===scored[1].solidityFiles)throw new Error(`ambiguous project root: ${winner.relativePath} vs ${scored[1].relativePath}`);
+  if(scored[1]&&winner.dependencyCandidate===scored[1].dependencyCandidate&&winner.score===scored[1].score&&winner.solidityFiles===scored[1].solidityFiles)throw new Error(`ambiguous project root: ${winner.relativePath} vs ${scored[1].relativePath}`);
   const absolute=winner.relativePath==='.'?extractRoot:path.join(extractRoot,...winner.relativePath.split('/'));
   return{absolute,relativePath:winner.relativePath,candidates:scored.slice(0,10)};
 }

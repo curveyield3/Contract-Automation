@@ -39,7 +39,7 @@ jobs:
           echo "commit=$ref" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
-          ref: 022f53e720dfa0de20275bb787bf513ed55d08ed
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Load admitted request
         run: cp "$RUNNER_TEMP/private-request.json" security-intelligence-phase0/requests/active-request.json
