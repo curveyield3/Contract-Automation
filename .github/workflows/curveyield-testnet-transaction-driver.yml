@@ -1,5 +1,5 @@
-# v2 — transaction driver for the finite CurveYield 7733 handoff
-name: CurveYield testnet transaction driver v2
+# v3 — transaction driver for the finite CurveYield 7733 handoff
+name: CurveYield testnet transaction driver v3
 on:
   workflow_dispatch:
     inputs:
@@ -14,22 +14,31 @@ permissions:
   contents: read
 jobs:
   testnet-handoff-driver:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.head_commit.message == 'Live testnet handoff retry paced driver campaign 4618771003204')
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.head_commit.message == 'Live testnet handoff repair and restart campaign 4618771003205')
     runs-on: ubuntu-latest
     timeout-minutes: 360
     concurrency:
       group: curveyield-7733-handoff-driver
-      cancel-in-progress: false
+      cancel-in-progress: true
     permissions:
       contents: write
+      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
-      CAMPAIGN: ${{ inputs.campaign || '4618771003204' }}
+      CAMPAIGN: ${{ inputs.campaign || '4618771003205' }}
     steps:
+      - name: Verify previous driver terminated
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          while [ "$(gh run view 46189131350 --repo "$GITHUB_REPOSITORY" --json status --jq .status)" != completed ]; do
+            sleep 5
+          done
+          gh run view 46189131350 --repo "$GITHUB_REPOSITORY" --json status,conclusion
       - uses: actions/checkout@v4
         with:
           repository: curveyield3/CurveYield-Chain
-          ref: bbbd68f294fbe551211a57fc21908c0616947acb
+          ref: 3b759069a089474bc95d78211909f578827105de
           persist-credentials: false
       - name: Load existing configured signer and verify testnet signing
         env:
@@ -38,21 +47,22 @@ jobs:
           set -euo pipefail
           [[ "$CAMPAIGN" =~ ^[0-9]+$ ]]
           python3 -m pip install --quiet eth-account==0.13.7
-          python3 node/testnet-handoff-v5.py wallet
-      - name: Deposit test ETH to the existing 7733 chain
+          python3 node/testnet-handoff-v8.py wallet
+      - name: Reuse previously confirmed testnet deposit
         env:
           CURVEYIELD_CHAIN_SIGNER: ${{ secrets.CURVEYIELD_CHAIN_SIGNER }}
-        run: python3 node/testnet-handoff-v5.py fund
+          REUSE_DEPOSIT_TX: "0xc5c5dee943e0e363f3360fede0027a89f40084a24d9ec5622fddca54e0217bbf"
+        run: python3 node/testnet-handoff-v8.py fund
       - name: Wait for node A and sign first test transaction
         env:
           CURVEYIELD_CHAIN_SIGNER: ${{ secrets.CURVEYIELD_CHAIN_SIGNER }}
-        run: python3 node/testnet-handoff-v5.py tx1
+        run: python3 node/testnet-handoff-v8.py tx1
       - name: Wait for node B and sign second test transaction
         env:
           CURVEYIELD_CHAIN_SIGNER: ${{ secrets.CURVEYIELD_CHAIN_SIGNER }}
-        run: python3 node/testnet-handoff-v5.py tx2
+        run: python3 node/testnet-handoff-v8.py tx2
       - name: Verify both receipts, parent publication and handoff
-        run: python3 node/testnet-handoff-v5.py verify
+        run: python3 node/testnet-handoff-v8.py verify
       - uses: actions/upload-artifact@v4
         if: always()
         with:
