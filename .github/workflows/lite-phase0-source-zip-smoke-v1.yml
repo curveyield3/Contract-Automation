@@ -76,12 +76,17 @@ jobs:
         id: export_mode
         run: |
           mode="$(jq -r '.mode' .github/smoke-trigger/lite-phase0-source-zip-smoke-v1.json)"
-          if [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ]; then
+          if [ "$mode" = "NATIVE_HOOK_TAX_V23" ]; then
+            echo "native_hooks=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "native_hooks=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ]; then
             echo "restore=true" >> "$GITHUB_OUTPUT"
           else
             echo "restore=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "EXPORT_VERIFIED_V21_SOURCE" ] || [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ]; then
+          if [ "$mode" = "EXPORT_VERIFIED_V21_SOURCE" ] || [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
@@ -405,21 +410,69 @@ jobs:
           pathlib.Path(".source-zip-smoke/v22-workspace.sha256").write_text(digest + "\n")
           print("Verified V22 workspace SHA256:", digest)
           PY
+      - name: Apply private V23 native hook changes
+        if: steps.export_mode.outputs.native_hooks == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api 'repos/curveyield3/Audit-Controller/contents/source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v23_native_hook_patch.py?ref=ff0dac08340bc5569c2fb7469c1cb92d688b5dae' --jq .content | base64 --decode > .source-zip-smoke/v23-native-hook-patch.py
+          python3 .source-zip-smoke/v23-native-hook-patch.py .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v23-workspace.sha256
+          cp -a .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v23-source-snapshot
+      - name: Install locked compiler dependencies
+        if: steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.restore == 'true'
+        id: install
+        env:
+          PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: url.https://github.com/.insteadOf
+          GIT_CONFIG_VALUE_0: ssh://git@github.com/
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          npm ci --no-audit --no-fund --ignore-scripts > "$GITHUB_WORKSPACE/.source-zip-smoke/install.log" 2>&1
+          compiler_dir="$(mktemp -d)"
+          npm install --prefix "$compiler_dir" --no-save --package-lock=false --ignore-scripts --no-audit --no-fund solc-0.8.26@npm:solc@0.8.26 solc-0.8.27@npm:solc@0.8.27 @openzeppelin/contracts@5.4.0 >> "$GITHUB_WORKSPACE/.source-zip-smoke/install.log" 2>&1
+          ln -s "$compiler_dir/node_modules/solc-0.8.26" node_modules/solc-0.8.26
+          ln -s "$compiler_dir/node_modules/solc-0.8.27" node_modules/solc-0.8.27
+          # Match the exact Balancer upstream revision yarn.lock.
+          mv node_modules/@openzeppelin/contracts "$compiler_dir/original-openzeppelin-contracts"
+          ln -s "$compiler_dir/node_modules/@openzeppelin/contracts" node_modules/@openzeppelin/contracts
+          node -e 'const p=require("./node_modules/@openzeppelin/contracts/package.json"); if(p.version!=="5.4.0") process.exit(1); console.log("Resolved OpenZeppelin:",p.version)' >> "$GITHUB_WORKSPACE/.source-zip-smoke/install.log"
+      - name: Compile restored upstream and native hook source without deployment
+        if: steps.export_mode.outputs.restore == 'true'
+        env:
+          PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          if npm run ops:compile-curveyield-dex > "$GITHUB_WORKSPACE/.source-zip-smoke/v22-compile.log" 2>&1; then
+            echo "Restored source compile successful"
+          else
+            echo "::error::Restored source compilation failed."
+            grep -A 7 -E 'Error:|TypeError:|DeclarationError:|ParserError:|CompilerError:' "$GITHUB_WORKSPACE/.source-zip-smoke/v22-compile.log" | head -80 || true
+            exit 1
+          fi
       - name: Package verified source and save privately
         if: steps.export_mode.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
           RESTORE_UPSTREAM: ${{ steps.export_mode.outputs.restore }}
+          NATIVE_HOOKS: ${{ steps.export_mode.outputs.native_hooks }}
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import hashlib, os, pathlib, zipfile
           root = pathlib.Path(".source-project/CurveYield_DEX_Simplified_Native_Fees_v5")
-          version = "22" if os.environ["RESTORE_UPSTREAM"] == "true" else "21"
+          version = "23" if os.environ["NATIVE_HOOKS"] == "true" else ("22" if os.environ["RESTORE_UPSTREAM"] == "true" else "21")
+          if version == "23": root = pathlib.Path(".source-zip-smoke/v23-source-snapshot")
           prefix = f"CurveYield_DEX_Simplified_Native_Fees_v{version}/"
           out = pathlib.Path(f".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v{version}_source.zip")
-          expected = pathlib.Path(".source-zip-smoke/v22-workspace.sha256").read_text().strip() if version == "22" else os.environ["V21_WORKSPACE_SHA256"]
+          expected = pathlib.Path(f".source-zip-smoke/v{version}-workspace.sha256").read_text().strip() if version in ("22", "23") else os.environ["V21_WORKSPACE_SHA256"]
           files = sorted(p for p in (root / "workspace").rglob("*") if p.is_file())
           assert len(files) == 311
           with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
@@ -439,6 +492,7 @@ jobs:
           PY
           version=21
           if [ "$RESTORE_UPSTREAM" = true ]; then version=22; fi
+          if [ "$NATIVE_HOOKS" = true ]; then version=23; fi
           archive=".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v${version}_source.zip"
           target="campaigns/CurveYield_DEX_Simplified_Native_Fees_v${version}_source.zip"
           ref=development/dex-simplified-native-fees-v1
@@ -461,42 +515,6 @@ jobs:
           gh api "repos/$repo/git/blobs/$blob" --jq .content | base64 --decode > .source-zip-smoke/verified-export.zip
           cmp "$archive" .source-zip-smoke/verified-export.zip
           echo "Private source ZIP verified byte-for-byte: $blob"
-      - name: Install locked compiler dependencies
-        if: steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.restore == 'true'
-        id: install
-        env:
-          PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
-          GIT_CONFIG_COUNT: '1'
-          GIT_CONFIG_KEY_0: url.https://github.com/.insteadOf
-          GIT_CONFIG_VALUE_0: ssh://git@github.com/
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-          npm ci --no-audit --no-fund --ignore-scripts > "$GITHUB_WORKSPACE/.source-zip-smoke/install.log" 2>&1
-          compiler_dir="$(mktemp -d)"
-          npm install --prefix "$compiler_dir" --no-save --package-lock=false --ignore-scripts --no-audit --no-fund solc-0.8.26@npm:solc@0.8.26 solc-0.8.27@npm:solc@0.8.27 @openzeppelin/contracts@5.4.0 >> "$GITHUB_WORKSPACE/.source-zip-smoke/install.log" 2>&1
-          ln -s "$compiler_dir/node_modules/solc-0.8.26" node_modules/solc-0.8.26
-          ln -s "$compiler_dir/node_modules/solc-0.8.27" node_modules/solc-0.8.27
-          # Match the exact Balancer upstream revision yarn.lock.
-          mv node_modules/@openzeppelin/contracts "$compiler_dir/original-openzeppelin-contracts"
-          ln -s "$compiler_dir/node_modules/@openzeppelin/contracts" node_modules/@openzeppelin/contracts
-          node -e 'const p=require("./node_modules/@openzeppelin/contracts/package.json"); if(p.version!=="5.4.0") process.exit(1); console.log("Resolved OpenZeppelin:",p.version)' >> "$GITHUB_WORKSPACE/.source-zip-smoke/install.log"
-      - name: Compile restored V22 source without deployment
-        if: steps.export_mode.outputs.restore == 'true'
-        env:
-          PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-          if npm run ops:compile-curveyield-dex > "$GITHUB_WORKSPACE/.source-zip-smoke/v22-compile.log" 2>&1; then
-            echo "V22 compile successful"
-          else
-            echo "::error::V22 compilation failed; restored source remains unchanged."
-            grep -E 'Error:|TypeError:|DeclarationError:|ParserError:|CompilerError:' "$GITHUB_WORKSPACE/.source-zip-smoke/v22-compile.log" | head -30 || true
-            exit 1
-          fi
       - uses: foundry-rs/foundry-toolchain@v1
         if: steps.export_mode.outputs.enabled != 'true'
         with:
