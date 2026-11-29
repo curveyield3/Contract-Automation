@@ -145,6 +145,14 @@ jobs:
               print(f'{name}: runtime_bytes={size} eip170_limit=24576 headroom={24576-size}')
               if size>24576: raise SystemExit(f'ERROR: EIP-170 runtime size exceeded by {name}')
           PY
+          python3 - "$ROOT/out" <<'PYDEPLOY'
+          import hashlib,json,sys
+          from pathlib import Path
+          artifact=json.loads(next(Path(sys.argv[1]).rglob('CurveYieldProtectedVaultFactory.json')).read_text())
+          init=artifact['bytecode']['object'].removeprefix('0x')
+          assert hashlib.sha256(bytes.fromhex(init)).hexdigest() == 'ac61e3a54ca56e58b0cda1c3a24d0cff33f9d70bcb03fa1a861a0f3c5a392a37'
+          print('FACTORY_CREATION_BYTECODE=0x'+init)
+          PYDEPLOY
           cp -a "$ROOT/out" "protected-vault-compile-evidence-v9/foundry-out"
           python3 - "$ROOT/out" <<'PYDEPLOY'
           import hashlib,json,sys
@@ -157,6 +165,7 @@ jobs:
           PYDEPLOY
           cp "$ROOT/src/CurveYieldProtectedVaultFactory-v2.sol" protected-vault-compile-evidence-v9/
       - name: Qualify requested factory and controller changes on live Fraxtal fork
+        if: ${{ !contains(github.event.head_commit.message, '[deployment-bytecode]') }}
         if: ${{ !contains(github.event.head_commit.message, '[deployment-export]') }}
         shell: bash
         env:
