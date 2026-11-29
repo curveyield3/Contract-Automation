@@ -1,11 +1,11 @@
 {
   "schemaVersion": "curveyield-security-preflight-request-v1",
   "runMode": "SOURCE_PREFLIGHT",
-  "requestId": "cyavkat-v25b-phase0-dedup-qualification-v1-20261126",
+  "requestId": "curveyield-dex-v31-1519764c3dfd",
   "source": {
-    "repository": "curveyield3/Smart-Contracts",
-    "commit": "7ea1a1f96ecb18dd9876fe697239a731697f38ed",
-    "archivePath": "Audit-Intake/cyavKATv25b_v1-1.zip",
-    "archiveSha256": "7c620ff30c79ceff532af3ad0977d184e66d76a4e00b600d61050799f5b9c8be"
+    "repository": "curveyield3/Audit-Controller",
+    "commit": "0f9ceb663b14b8cbba5618a4d9892a52361bc3f2",
+    "archivePath": "campaigns/CurveYield_DEX_Simplified_Native_Fees_v31_source.zip",
+    "archiveSha256": "1519764c3dfd3022c57802aba9b20f82f043d96d242041d14c9b3e882ac83800"
   }
 }
