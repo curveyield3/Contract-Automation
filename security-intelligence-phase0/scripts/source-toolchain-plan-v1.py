@@ -133,6 +133,15 @@ def main(source_zip, output_dir):
             txt = data.decode('utf-8', 'replace')
             for hit in re.finditer(r'^\s*(?:solc|solc_version)\s*=\s*["\x27](\d+\.\d+\.\d+)["\x27]', txt, re.M):
                 solc_versions.add(hit.group(1))
+        elif re.fullmatch(r'hardhat\.config\.(?:js|cjs|mjs|ts)', name.rsplit('/', 1)[-1]):
+            # Read literal first-party compiler declarations as inert data.
+            # Do not mistake a pragma lower bound or a vendored config for
+            # the compiler explicitly selected by the admitted build.
+            if any(part in ('vendor', 'lib', 'dependencies', 'node_modules') for part in name.split('/')):
+                continue
+            txt = data.decode('utf-8', 'replace')
+            for hit in re.finditer(r'\bsolidity\s*:\s*["\x27](\d+\.\d+\.\d+)["\x27]', txt):
+                solc_versions.add(hit.group(1))
     def compatible(candidate, constraint, minimum):
         cv = tuple(map(int, candidate.split('.')))
         mv = tuple(map(int, minimum.split('.')))
