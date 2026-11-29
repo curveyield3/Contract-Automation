@@ -76,27 +76,32 @@ jobs:
         id: export_mode
         run: |
           mode="$(jq -r '.mode' .github/smoke-trigger/lite-phase0-source-zip-smoke-v1.json)"
-          if [ "$mode" = "LIQUIDITY_TAX_V25" ]; then
+          if [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ]; then
+            echo "unified_tax=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "unified_tax=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ]; then
             echo "liquidity_tax=true" >> "$GITHUB_OUTPUT"
           else
             echo "liquidity_tax=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ]; then
+          if [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ]; then
             echo "both_sides=true" >> "$GITHUB_OUTPUT"
           else
             echo "both_sides=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ]; then
+          if [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ]; then
             echo "native_hooks=true" >> "$GITHUB_OUTPUT"
           else
             echo "native_hooks=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ]; then
+          if [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ]; then
             echo "restore=true" >> "$GITHUB_OUTPUT"
           else
             echo "restore=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "EXPORT_VERIFIED_V21_SOURCE" ] || [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ]; then
+          if [ "$mode" = "EXPORT_VERIFIED_V21_SOURCE" ] || [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ] || [ "$mode" = "LIQUIDITY_TAX_V25" ] || [ "$mode" = "UNIFIED_TOKEN_TAX_V26" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
@@ -450,6 +455,16 @@ jobs:
           gh api 'repos/curveyield3/Audit-Controller/contents/source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v25_liquidity_tax_patch.py?ref=43b18d4ea42eca3030cf9075f1a2b4102c365587' --jq .content | base64 --decode > .source-zip-smoke/v25-liquidity-tax-patch.py
           python3 .source-zip-smoke/v25-liquidity-tax-patch.py .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v25-workspace.sha256
           cp -a .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v25-source-snapshot
+      - name: Apply private V26 unified token tax changes
+        if: steps.export_mode.outputs.unified_tax == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api 'repos/curveyield3/Audit-Controller/contents/source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v26_unified_token_tax_patch.py?ref=55b3bcee94e7829d43010fbc403f30bfe74f3a7c' --jq .content | base64 --decode > .source-zip-smoke/v26-unified-token-tax-patch.py
+          python3 .source-zip-smoke/v26-unified-token-tax-patch.py .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v26-workspace.sha256
+          cp -a .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v26-source-snapshot
       - name: Install locked compiler dependencies
         if: steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.restore == 'true'
         id: install
@@ -494,19 +509,20 @@ jobs:
           NATIVE_HOOKS: ${{ steps.export_mode.outputs.native_hooks }}
           BOTH_SIDES: ${{ steps.export_mode.outputs.both_sides }}
           LIQUIDITY_TAX: ${{ steps.export_mode.outputs.liquidity_tax }}
+          UNIFIED_TAX: ${{ steps.export_mode.outputs.unified_tax }}
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import hashlib, os, pathlib, zipfile
           root = pathlib.Path(".source-project/CurveYield_DEX_Simplified_Native_Fees_v5")
-          version = "25" if os.environ["LIQUIDITY_TAX"] == "true" else ("24" if os.environ["BOTH_SIDES"] == "true" else ("23" if os.environ["NATIVE_HOOKS"] == "true" else ("22" if os.environ["RESTORE_UPSTREAM"] == "true" else "21")))
-          if version in ("23", "24", "25"): root = pathlib.Path(f".source-zip-smoke/v{version}-source-snapshot")
+          version = "26" if os.environ["UNIFIED_TAX"] == "true" else ("25" if os.environ["LIQUIDITY_TAX"] == "true" else ("24" if os.environ["BOTH_SIDES"] == "true" else ("23" if os.environ["NATIVE_HOOKS"] == "true" else ("22" if os.environ["RESTORE_UPSTREAM"] == "true" else "21"))))
+          if version in ("23", "24", "25", "26"): root = pathlib.Path(f".source-zip-smoke/v{version}-source-snapshot")
           prefix = f"CurveYield_DEX_Simplified_Native_Fees_v{version}/"
           out = pathlib.Path(f".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v{version}_source.zip")
-          expected = pathlib.Path(f".source-zip-smoke/v{version}-workspace.sha256").read_text().strip() if version in ("22", "23", "24", "25") else os.environ["V21_WORKSPACE_SHA256"]
+          expected = pathlib.Path(f".source-zip-smoke/v{version}-workspace.sha256").read_text().strip() if version in ("22", "23", "24", "25", "26") else os.environ["V21_WORKSPACE_SHA256"]
           files = sorted(p for p in (root / "workspace").rglob("*") if p.is_file())
-          count = 312 if version in ("24", "25") else 311
+          count = 312 if version in ("24", "25", "26") else 311
           assert len(files) == count
           with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
               for p in files:
@@ -528,6 +544,7 @@ jobs:
           if [ "$NATIVE_HOOKS" = true ]; then version=23; fi
           if [ "$BOTH_SIDES" = true ]; then version=24; fi
           if [ "$LIQUIDITY_TAX" = true ]; then version=25; fi
+          if [ "$UNIFIED_TAX" = true ]; then version=26; fi
           archive=".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v${version}_source.zip"
           target="campaigns/CurveYield_DEX_Simplified_Native_Fees_v${version}_source.zip"
           ref=development/dex-simplified-native-fees-v1
