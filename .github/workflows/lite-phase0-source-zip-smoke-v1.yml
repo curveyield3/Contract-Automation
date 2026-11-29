@@ -76,17 +76,22 @@ jobs:
         id: export_mode
         run: |
           mode="$(jq -r '.mode' .github/smoke-trigger/lite-phase0-source-zip-smoke-v1.json)"
-          if [ "$mode" = "NATIVE_HOOK_TAX_V23" ]; then
+          if [ "$mode" = "BOTH_SIDE_TAX_V24" ]; then
+            echo "both_sides=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "both_sides=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ]; then
             echo "native_hooks=true" >> "$GITHUB_OUTPUT"
           else
             echo "native_hooks=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ]; then
+          if [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ]; then
             echo "restore=true" >> "$GITHUB_OUTPUT"
           else
             echo "restore=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$mode" = "EXPORT_VERIFIED_V21_SOURCE" ] || [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ]; then
+          if [ "$mode" = "EXPORT_VERIFIED_V21_SOURCE" ] || [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ] || [ "$mode" = "NATIVE_HOOK_TAX_V23" ] || [ "$mode" = "BOTH_SIDE_TAX_V24" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
@@ -420,6 +425,16 @@ jobs:
           gh api 'repos/curveyield3/Audit-Controller/contents/source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v23_native_hook_patch.py?ref=ff0dac08340bc5569c2fb7469c1cb92d688b5dae' --jq .content | base64 --decode > .source-zip-smoke/v23-native-hook-patch.py
           python3 .source-zip-smoke/v23-native-hook-patch.py .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v23-workspace.sha256
           cp -a .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v23-source-snapshot
+      - name: Apply private V24 both-side tax router changes
+        if: steps.export_mode.outputs.both_sides == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api 'repos/curveyield3/Audit-Controller/contents/source-repairs/CurveYield_DEX_Simplified_Native_Fees/CurveYield_DEX_v24_both_sides_tax_patch.py?ref=23810a79e1a0c9c9175d829079208453e03d50f6' --jq .content | base64 --decode > .source-zip-smoke/v24-both-side-tax-patch.py
+          python3 .source-zip-smoke/v24-both-side-tax-patch.py .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v24-workspace.sha256
+          cp -a .source-project/CurveYield_DEX_Simplified_Native_Fees_v5 .source-zip-smoke/v24-source-snapshot
       - name: Install locked compiler dependencies
         if: steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.restore == 'true'
         id: install
@@ -462,19 +477,21 @@ jobs:
           GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
           RESTORE_UPSTREAM: ${{ steps.export_mode.outputs.restore }}
           NATIVE_HOOKS: ${{ steps.export_mode.outputs.native_hooks }}
+          BOTH_SIDES: ${{ steps.export_mode.outputs.both_sides }}
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import hashlib, os, pathlib, zipfile
           root = pathlib.Path(".source-project/CurveYield_DEX_Simplified_Native_Fees_v5")
-          version = "23" if os.environ["NATIVE_HOOKS"] == "true" else ("22" if os.environ["RESTORE_UPSTREAM"] == "true" else "21")
-          if version == "23": root = pathlib.Path(".source-zip-smoke/v23-source-snapshot")
+          version = "24" if os.environ["BOTH_SIDES"] == "true" else ("23" if os.environ["NATIVE_HOOKS"] == "true" else ("22" if os.environ["RESTORE_UPSTREAM"] == "true" else "21"))
+          if version in ("23", "24"): root = pathlib.Path(f".source-zip-smoke/v{version}-source-snapshot")
           prefix = f"CurveYield_DEX_Simplified_Native_Fees_v{version}/"
           out = pathlib.Path(f".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v{version}_source.zip")
-          expected = pathlib.Path(f".source-zip-smoke/v{version}-workspace.sha256").read_text().strip() if version in ("22", "23") else os.environ["V21_WORKSPACE_SHA256"]
+          expected = pathlib.Path(f".source-zip-smoke/v{version}-workspace.sha256").read_text().strip() if version in ("22", "23", "24") else os.environ["V21_WORKSPACE_SHA256"]
           files = sorted(p for p in (root / "workspace").rglob("*") if p.is_file())
-          assert len(files) == 311
+          count = 312 if version == "24" else 311
+          assert len(files) == count
           with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
               for p in files:
                   info = zipfile.ZipInfo(prefix + p.relative_to(root).as_posix())
@@ -484,7 +501,7 @@ jobs:
           with zipfile.ZipFile(out) as z:
               assert z.testzip() is None
               names = sorted(z.namelist())
-              assert len(names) == 311 and len(set(names)) == 311
+              assert len(names) == count and len(set(names)) == count
               manifest = "".join(f"{hashlib.sha256(z.read(n)).hexdigest()}  {n[len(prefix):]}\n" for n in names)
               digest = hashlib.sha256(manifest.encode()).hexdigest()
               assert digest == expected, digest
@@ -493,6 +510,7 @@ jobs:
           version=21
           if [ "$RESTORE_UPSTREAM" = true ]; then version=22; fi
           if [ "$NATIVE_HOOKS" = true ]; then version=23; fi
+          if [ "$BOTH_SIDES" = true ]; then version=24; fi
           archive=".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v${version}_source.zip"
           target="campaigns/CurveYield_DEX_Simplified_Native_Fees_v${version}_source.zip"
           ref=development/dex-simplified-native-fees-v1
