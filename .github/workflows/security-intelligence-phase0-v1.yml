@@ -12,11 +12,9 @@ concurrency:
   group: security-preflight-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  admit:
-    outputs:
-      request_present: ${{ steps.request_present.outputs.request_present }}
+  collect:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 105
     steps:
       - name: Checkout trusted standalone workflow and copied dependencies
         uses: actions/checkout@v4
@@ -33,15 +31,37 @@ jobs:
             echo 'request_present=false' >> "$GITHUB_OUTPUT"
             echo '::notice::Clean fork reset: no active source request; no audit started'
           fi
+      - name: Set up existing Docker build for source-blind scanner caching
+        if: steps.request_present.outputs.request_present == 'true'
+        uses: docker/setup-buildx-action@v3
+      - name: Restore or publish pinned Slither, Wake, Mythril, Semgrep and maintenance tool layers
+        if: steps.request_present.outputs.request_present == 'true'
+        uses: docker/build-push-action@v6
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .
+          file: security-intelligence-phase0/Dockerfile
+          target: phase0-scanner-tools
+          load: true
+          tags: curveyield-security-scanners:local
+          cache-from: type=gha,scope=curve-security-scanners-v1
+          cache-to: type=gha,scope=curve-security-scanners-v1,mode=max
+          provenance: false
+          sbom: false
       - name: Admit source-bound request and download ZIP without running it
         if: ${{ steps.request_present.outputs.request_present == 'true' }}
+        id: admit
         env:
-          GH_TOKEN: ${{ github.token }}
+          PUBLIC_READ_TOKEN: ${{ github.token }}
+          PRIVATE_SOURCE_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          : "${GH_TOKEN:?GitHub Actions read token unavailable}"
-          mkdir -p .preflight-input
+          umask 077
+          mkdir -p "$RUNNER_TEMP/security-preflight/input" "$RUNNER_TEMP/security-preflight/logs" .preflight-plan
+          exec >"$RUNNER_TEMP/security-preflight/logs/admission.log" 2>&1
           node --input-type=module <<'NODE'
           import fs from 'node:fs';
           const source=JSON.parse(fs.readFileSync('security-intelligence-phase0/requests/active-request.json','utf8'));
@@ -57,63 +77,33 @@ jobs:
             requestId:source.requestId,campaignId:source.requestId,
             campaignGenerationId:'preflight-'+s.archiveSha256.slice(0,20),
             source:{repository:s.repository,commit:s.commit,archivePath:s.archivePath,archiveSha256:s.archiveSha256},
-            destination:{repository:'curveyield3/Contract-Automation',ref:'machine-intelligence-audit-controller-v1',campaignPath:'security-intelligence-phase0'}};
-          fs.writeFileSync('.preflight-input/request.json',JSON.stringify(adapted,null,2)+'\n');
+            destination:{repository:'curveyield3/Audit-Controller',ref:'machine-intelligence-audit-controller-v1',campaignPath:'Phase 0 initialization data'}};
+          fs.writeFileSync(process.env.RUNNER_TEMP+'/security-preflight/input/request.json',JSON.stringify(adapted,null,2)+'\n');
           NODE
-          repo="$(jq -er '.source.repository' .preflight-input/request.json)"
-          commit="$(jq -er '.source.commit' .preflight-input/request.json)"
-          rel="$(jq -er '.source.archivePath' .preflight-input/request.json)"
-          expected="$(jq -er '.source.archiveSha256' .preflight-input/request.json)"
+          repo="$(jq -er '.source.repository' "$RUNNER_TEMP/security-preflight/input/request.json")"
+          if [ "$repo" = "curveyield3/Audit-Controller" ]; then
+            export GH_TOKEN="${PRIVATE_SOURCE_TOKEN:?Private source credential unavailable}"
+          else
+            export GH_TOKEN="${PUBLIC_READ_TOKEN:?GitHub Actions read token unavailable}"
+          fi
+          commit="$(jq -er '.source.commit' "$RUNNER_TEMP/security-preflight/input/request.json")"
+          rel="$(jq -er '.source.archivePath' "$RUNNER_TEMP/security-preflight/input/request.json")"
+          expected="$(jq -er '.source.archiveSha256' "$RUNNER_TEMP/security-preflight/input/request.json")"
           encoded="$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe="/"))' "$rel")"
           blob="$(gh api "repos/$repo/contents/$encoded?ref=$commit" --jq '.sha')"
           [[ "$blob" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::SOURCE_GIT_BLOB_UNAVAILABLE"; exit 1; }
-          gh api "repos/$repo/git/blobs/$blob" --jq '.content' | base64 -d > .preflight-input/source.zip
-          test -s .preflight-input/source.zip
-          test "$(sha256sum .preflight-input/source.zip | awk '{print $1}')" = "$expected"
-          test "$(stat -c%s .preflight-input/source.zip)" -le 16777216
-          unzip -tqq .preflight-input/source.zip
+          gh api "repos/$repo/git/blobs/$blob" --jq '.content' | base64 -d > "$RUNNER_TEMP/security-preflight/input/source.zip"
+          test -s "$RUNNER_TEMP/security-preflight/input/source.zip"
+          test "$(sha256sum "$RUNNER_TEMP/security-preflight/input/source.zip" | awk '{print $1}')" = "$expected"
+          test "$(stat -c%s "$RUNNER_TEMP/security-preflight/input/source.zip")" -le 16777216
+          unzip -tqq "$RUNNER_TEMP/security-preflight/input/source.zip"
           # Parse source manifests as inert DATA, before any dependency download.
           python3 security-intelligence-phase0/scripts/source-toolchain-plan-v1.py \
-            .preflight-input/source.zip .preflight-plan
+            "$RUNNER_TEMP/security-preflight/input/source.zip" .preflight-plan
           test "$(jq -er .sourceZipSha256 .preflight-plan/toolchain-plan.json)" = "$expected"
           echo "Exact ZIP and source-derived toolchain plan admitted; no source execution"
-      - name: Hand off ZIP and non-secret request to isolated collector
-        if: ${{ steps.request_present.outputs.request_present == 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: security-preflight-source-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .preflight-input/
-          include-hidden-files: true
-          retention-days: 3
-          if-no-files-found: error
-
-      - name: Publish data-only toolchain manifest independently of source ZIP
-        if: ${{ steps.request_present.outputs.request_present == 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: security-preflight-toolchain-plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .preflight-plan/
-          include-hidden-files: true
-          retention-days: 3
-          if-no-files-found: error
-
-  collect:
-    needs: admit
-    if: ${{ needs.admit.outputs.request_present == 'true' && needs.admit.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - name: Checkout only trusted forked collection code
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Receive only inert toolchain requirements before Docker build
-        uses: actions/download-artifact@v4
-        with:
-          name: security-preflight-toolchain-plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .preflight-plan
       - name: Bind toolchain plan to pinned admitted source digest
+        if: steps.request_present.outputs.request_present == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -121,48 +111,33 @@ jobs:
           jq -e '.schemaVersion=="curveyield-standalone-toolchain-plan-v1"
                  and (.sourceZipSha256 | test("^[0-9a-f]{64}$"))' \
                  .preflight-plan/toolchain-plan.json >/dev/null
-      - name: Set up existing Docker build for source-blind scanner caching
-        uses: docker/setup-buildx-action@v3
-      - name: Restore or publish pinned Slither, Wake, Mythril, Semgrep and maintenance tool layers
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: security-intelligence-phase0/Dockerfile
-          target: phase0-scanner-tools
-          load: true
-          tags: curveyield-security-scanners:local
-          cache-from: type=gha,scope=curve-security-scanners-v1
-          cache-to: type=gha,scope=curve-security-scanners-v1,mode=max
-          provenance: false
-          sbom: false
-      - name: Build source-blind isolated toolchain BEFORE downloading untrusted ZIP
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: security-intelligence-phase0/Dockerfile
-          load: true
-          tags: curveyield-security-preflight:local
-          cache-from: type=gha,scope=curve-security-scanners-v1
-          provenance: false
-          sbom: false
-      - name: Receive exact source artifact; no source credentials in collector job
-        uses: actions/download-artifact@v4
-        with:
-          name: security-preflight-source-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .preflight-input
-      - name: Create writable output for sandboxed collection
-        run: mkdir -p .preflight-output
-      - name: Run copied compiler, Source Intelligence, inventory, Slither, Wake, Mythril, Semgrep and independent maintenance checks in network-isolated sandbox
+      - name: Build isolated per-source toolchain without publishing its layers
+        id: toolchain
+        if: steps.request_present.outputs.request_present == 'true'
         shell: bash
         run: |
           set -euo pipefail
+          exec >"$RUNNER_TEMP/security-preflight/logs/toolchain-build.log" 2>&1
+          # The validated inert plan, never the ZIP, enters this build context.
+          docker buildx build --load --file security-intelligence-phase0/Dockerfile \
+            --tag curveyield-security-preflight:local .
+      - name: Prepare private output directory
+        if: steps.request_present.outputs.request_present == 'true'
+        run: mkdir -p "$RUNNER_TEMP/security-preflight/output"
+      - name: Run copied compiler, Source Intelligence, inventory, Slither, Wake, Mythril, Semgrep and independent maintenance checks in network-isolated sandbox
+        id: scan
+        if: steps.request_present.outputs.request_present == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          exec >"$RUNNER_TEMP/security-preflight/logs/collector.log" 2>&1
           docker run --rm --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges --pids-limit 256 --memory 6g \
             --user "$(id -u):$(id -g)" \
             --tmpfs /tmp:rw,nosuid,nodev,size=3g,mode=1777 \
-            --mount "type=bind,source=$GITHUB_WORKSPACE/.preflight-input,target=/input,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/security-preflight/input,target=/input,readonly" \
             --mount "type=bind,source=$GITHUB_WORKSPACE/.preflight-plan,target=/toolchain-plan,readonly" \
-            --mount "type=bind,source=$GITHUB_WORKSPACE/.preflight-output,target=/output" \
+            --mount "type=bind,source=$RUNNER_TEMP/security-preflight/output,target=/output" \
             --env SECURITY_PREFLIGHT_LOCAL_ARCHIVE=/input/source.zip \
             --env PHASE0_PRIVATE_BUILD_CACHE_ENABLED=false \
             --env SECURITY_PREFLIGHT_OFFLINE_COMPILERS=1 \
@@ -175,55 +150,42 @@ jobs:
             curveyield-security-preflight:local \
             sh -c 'ln -s /opt/preflight/.svm /tmp/.svm && exec node packages/github-native-sim/src/lite-solo-phase0-intelligence-v1.mjs --request /input/request.json --output /output/evidence'
       - name: Produce reader-facing discovery and cryptographic evidence index
-        if: always()
+        id: summarize
+        if: always() && steps.admit.outcome == 'success' && steps.scan.outcome != 'skipped'
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p .preflight-output/evidence
-          cp .preflight-plan/toolchain-plan.json .preflight-output/evidence/TOOLCHAIN_REQUIREMENTS_v1.json
+          exec >"$RUNNER_TEMP/security-preflight/logs/summary.log" 2>&1
+          test -z "$(find "$RUNNER_TEMP/security-preflight/output" -type l -print -quit)"
+          mkdir -p "$RUNNER_TEMP/security-preflight/output/evidence"
+          cp .preflight-plan/toolchain-plan.json "$RUNNER_TEMP/security-preflight/output/evidence"/TOOLCHAIN_REQUIREMENTS_v1.json
           node security-intelligence-phase0/scripts/standalone-preflight-summary-v1.mjs \
-            .preflight-output/evidence .preflight-input/request.json
+            "$RUNNER_TEMP/security-preflight/output/evidence" "$RUNNER_TEMP/security-preflight/input/request.json"
           # Remove the untrusted, extracted working copy; upload only analytical evidence.
-          rm -rf .preflight-output/evidence/work
-      - name: Upload standalone preflight evidence (never source ZIP)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: security-preflight-evidence-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            .preflight-output/evidence/*.json
-            .preflight-output/evidence/*.md
-          if-no-files-found: error
-          retention-days: 14
-      - name: Publish independent Semgrep remediation-review evidence
-        if: ${{ always() && hashFiles('.preflight-output/semgrep-review/SEMGREP_v1.json') != '' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: security-preflight-semgrep-review-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .preflight-output/semgrep-review/SEMGREP_v1.json
-          if-no-files-found: error
-          retention-days: 14
+          rm -rf "$RUNNER_TEMP/security-preflight/output/evidence"/work
       - name: Require source-bound inventory before claiming collection success
-        if: always()
+        id: accept
+        if: always() && steps.admit.outcome == 'success' && steps.scan.outcome != 'skipped'
         shell: bash
         run: |
           set -euo pipefail
-          test -s .preflight-output/evidence/PREFLIGHT_MANIFEST_v1.json
+          exec >"$RUNNER_TEMP/security-preflight/logs/acceptance.log" 2>&1
+          test -s "$RUNNER_TEMP/security-preflight/output/evidence/"PREFLIGHT_MANIFEST_v1.json
           # Wake must produce a real native evidence artifact, including explicit
           # zero-Solidity non-applicability; absence is never an all-clear.
-          test -s .preflight-output/evidence/WAKE_v1.json
+          test -s "$RUNNER_TEMP/security-preflight/output/evidence/"WAKE_v1.json
           # Mythril must retain per-contract runtime bytecode coverage and bounded symbolic results.
-          test -s .preflight-output/evidence/MYTHRIL_v1.json
+          test -s "$RUNNER_TEMP/security-preflight/output/evidence/"MYTHRIL_v1.json
           # Source-only collection is a valid PARTIAL data handoff, never an
           # ABI, AST, Slither, Wake, Mythril, or security-coverage success claim.
           jq -e '.source.expectedSha256 == .source.observedSha256 and
                    .sourceAdmissionVerified == true and
                    (.status=="COLLECTED" or .status=="COLLECTED_WITH_ANALYZER_LIMITATION" or .status=="PARTIAL")' \
-                   .preflight-output/evidence/PREFLIGHT_MANIFEST_v1.json >/dev/null
-          if jq -e '.sourceOnly == true' .preflight-output/evidence/PREFLIGHT_MANIFEST_v1.json >/dev/null; then
+                   "$RUNNER_TEMP/security-preflight/output/evidence/"PREFLIGHT_MANIFEST_v1.json >/dev/null
+          if jq -e '.sourceOnly == true' "$RUNNER_TEMP/security-preflight/output/evidence/"PREFLIGHT_MANIFEST_v1.json >/dev/null; then
             jq -e '.buildStatus=="UNAVAILABLE" and .status=="PARTIAL" and
                    .admittedSourceCount>0' \
-                   .preflight-output/evidence/PREFLIGHT_MANIFEST_v1.json >/dev/null
+                   "$RUNNER_TEMP/security-preflight/output/evidence/"PREFLIGHT_MANIFEST_v1.json >/dev/null
             echo "::warning::Source-only structural inventory preserved; compilation and AST evidence unavailable"
           else
             jq -e '((.componentStatus=="COMPLETED" and .solidityUnitCount>0 and
@@ -235,15 +197,15 @@ jobs:
                          (.unitResults|all(.status=="UNSUPPORTED_COMPILER" and
                            .unsupportedReason=="WAKE_HARD_MIN_SOLC_0.6.2" and
                            .supportedMinimum=="0.6.2" and .exitCode==1))))' \
-              .preflight-output/evidence/WAKE_v1.json >/dev/null
+              "$RUNNER_TEMP/security-preflight/output/evidence/"WAKE_v1.json >/dev/null
             jq -e '((.componentStatus=="COMPLETED" and .eligibleCount>0 and
                         .completedCount==.eligibleCount and .failedCount==0 and
                         ([.contractResults[] | select(.status=="COMPLETED")]|length)==.eligibleCount) or
                        (.componentStatus=="NOT_APPLICABLE" and .eligibleCount==0 and
                         (.contractResults|length)==.sourceArtifactCount))' \
-              .preflight-output/evidence/MYTHRIL_v1.json >/dev/null
-            test -s .preflight-output/evidence/REVIEW_INVENTORY_v1.json
-            jq -e --slurpfile inv .preflight-output/evidence/REVIEW_INVENTORY_v1.json '
+              "$RUNNER_TEMP/security-preflight/output/evidence/"MYTHRIL_v1.json >/dev/null
+            test -s "$RUNNER_TEMP/security-preflight/output/evidence/"REVIEW_INVENTORY_v1.json
+            jq -e --slurpfile inv "$RUNNER_TEMP/security-preflight/output/evidence/"REVIEW_INVENTORY_v1.json '
               .buildStatus=="completed" and
               .sourceOnly==false and
               ($inv[0].payload.sourceUnits | type=="array") and
@@ -264,7 +226,106 @@ jobs:
                     .code == "VYPER_AST_STRUCTURAL_STATIC_ONLY" and
                     .path == $unit.path)
                 )
-              ))' .preflight-output/evidence/PREFLIGHT_MANIFEST_v1.json >/dev/null
+              ))' "$RUNNER_TEMP/security-preflight/output/evidence/"PREFLIGHT_MANIFEST_v1.json >/dev/null
             echo "Compiled source-bound evidence accepted with recorded limitations; no security verdict"
           fi
 
+
+      - name: Preserve source-bound evidence privately and verify publication
+        if: always() && steps.request_present.outputs.request_present == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+          ADMISSION_STATUS: ${{ steps.admit.outcome }}
+          TOOLCHAIN_STATUS: ${{ steps.toolchain.outcome }}
+          COLLECTOR_STATUS: ${{ steps.scan.outcome }}
+          SUMMARY_STATUS: ${{ steps.summarize.outcome }}
+          ACCEPTANCE_STATUS: ${{ steps.accept.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${GH_TOKEN:?Private evidence credential unavailable}"
+          python3 - <<'PY'
+          import base64, hashlib, json, os, pathlib, re, shutil, urllib.error, urllib.parse, urllib.request, zipfile
+          def api(method, path, data=None):
+              body=None if data is None else json.dumps(data,separators=(",",":")).encode()
+              request=urllib.request.Request("https://api.github.com"+path, data=body, method=method, headers={
+                  "Authorization":"Bearer "+os.environ["GH_TOKEN"], "Accept":"application/vnd.github+json",
+                  "X-GitHub-Api-Version":"2022-11-28","Content-Type":"application/json","User-Agent":"CurveYield-private-phase0"})
+              try:
+                  with urllib.request.urlopen(request,timeout=120) as response:
+                      return json.load(response)
+              except urllib.error.HTTPError as e:
+                  # Do not expose source names, private API response bodies or credentials in public logs.
+                  raise RuntimeError(f"Private GitHub {method} operation returned HTTP {e.code}") from None
+          repo="/repos/curveyield3/Audit-Controller"
+          branch="machine-intelligence-audit-controller-v1"
+          assert api("GET",repo)["private"] is True, "EVIDENCE_DESTINATION_NOT_PRIVATE"
+          work=pathlib.Path(os.environ["RUNNER_TEMP"])/"security-preflight"
+          dest=work/"publish"
+          dest.mkdir(parents=True,exist_ok=True)
+          req=json.loads(pathlib.Path("security-intelligence-phase0/requests/active-request.json").read_text())
+          rid=req["requestId"]
+          assert re.fullmatch(r"[A-Za-z0-9._-]{6,100}",rid)
+          stem=re.sub(r"[^A-Za-z0-9._ -]","-",pathlib.PurePosixPath(req["source"]["archivePath"]).stem).strip(" .")
+          assert stem and stem not in (".","..")
+          target=f"Phase 0 initialization data/{stem}/standalone-{rid}/run-{os.environ['GITHUB_RUN_ID']}-attempt-{os.environ['GITHUB_RUN_ATTEMPT']}"
+          (dest/"00-request.json").write_text(json.dumps(req,indent=2)+"\n")
+          status={k:os.environ[k] for k in ("ADMISSION_STATUS","TOOLCHAIN_STATUS","COLLECTOR_STATUS","SUMMARY_STATUS","ACCEPTANCE_STATUS")}
+          status.update({"collectorCommit":os.environ["GITHUB_SHA"],"runId":os.environ["GITHUB_RUN_ID"],"runAttempt":os.environ["GITHUB_RUN_ATTEMPT"],"source":req["source"]})
+          (dest/"status.json").write_text(json.dumps(status,indent=2)+"\n")
+          output=work/"output"
+          if output.exists():
+              assert not any(p.is_symlink() for p in output.rglob("*")), "UNSAFE_OUTPUT_SYMLINK"
+              for p in sorted((output/"evidence").glob("*")):
+                  if p.is_file() and re.fullmatch(r"[A-Za-z0-9_.-]+\.(json|md)",p.name):
+                      shutil.copyfile(p,dest/p.name)
+              p=output/"semgrep-review/SEMGREP_v1.json"
+              if p.is_file():
+                  (dest/"semgrep-review").mkdir(exist_ok=True)
+                  shutil.copyfile(p,dest/"semgrep-review"/p.name)
+          for p in sorted((work/"logs").glob("*.log")):
+              if p.is_file() and not p.is_symlink():
+                  (dest/"diagnostics").mkdir(exist_ok=True)
+                  shutil.copyfile(p,dest/"diagnostics"/p.name)
+          reports=sorted(p for p in dest.rglob("*") if p.is_file())
+          index={p.relative_to(dest).as_posix():{"bytes":p.stat().st_size,"sha256":hashlib.sha256(p.read_bytes()).hexdigest()} for p in reports}
+          (dest/"PRIVATE_EVIDENCE_INDEX_v1.json").write_text(json.dumps(index,indent=2)+"\n")
+          with zipfile.ZipFile(dest/"evidence.zip","w",zipfile.ZIP_DEFLATED,compresslevel=6) as z:
+              for p in sorted(p for p in dest.rglob("*") if p.is_file() and p.name!="evidence.zip"):
+                  z.write(p,p.relative_to(dest).as_posix())
+          entries=[]
+          for p in sorted(p for p in dest.rglob("*") if p.is_file()):
+              raw=p.read_bytes()
+              assert len(raw)<95000000, "EVIDENCE_FILE_EXCEEDS_GIT_BLOB_LIMIT"
+              expected=hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
+              actual=api("POST",repo+"/git/blobs",{"encoding":"base64","content":base64.b64encode(raw).decode()})["sha"]
+              assert actual==expected, "PRIVATE_EVIDENCE_BLOB_MISMATCH"
+              entries.append({"path":target+"/"+p.relative_to(dest).as_posix(),"mode":"100644","type":"blob","sha":actual})
+          assert entries
+          parent=api("GET",repo+"/git/ref/heads/"+branch)["object"]["sha"]
+          for attempt in range(3):
+              base=api("GET",repo+"/git/commits/"+parent)["tree"]["sha"]
+              # A run/attempt is immutable. Do not overwrite an existing published evidence path.
+              try:
+                  api("GET",repo+"/contents/"+urllib.parse.quote(target,safe="/")+"?ref="+parent)
+              except RuntimeError as e:
+                  if not str(e).endswith("HTTP 404"): raise
+              else:
+                  raise RuntimeError("PRIVATE_EVIDENCE_ATTEMPT_ALREADY_EXISTS")
+              tree=api("POST",repo+"/git/trees",{"base_tree":base,"tree":entries})["sha"]
+              commit=api("POST",repo+"/git/commits",{"tree":tree,"parents":[parent],"message":"Record standalone private preflight run "+os.environ["GITHUB_RUN_ID"]+" attempt "+os.environ["GITHUB_RUN_ATTEMPT"]})["sha"]
+              try:
+                  api("PATCH",repo+"/git/refs/heads/"+branch,{"sha":commit,"force":False})
+                  break
+              except RuntimeError:
+                  new_parent=api("GET",repo+"/git/ref/heads/"+branch)["object"]["sha"]
+                  if new_parent==commit: break
+                  if new_parent==parent or attempt==2: raise
+                  parent=new_parent
+          assert api("GET",repo+"/git/commits/"+commit)["tree"]["sha"]==tree
+          for row in entries:
+              actual=api("GET",repo+"/contents/"+urllib.parse.quote(row["path"],safe="/")+"?ref="+commit)["sha"]
+              assert actual==row["sha"], "PRIVATE_EVIDENCE_READBACK_MISMATCH"
+          print("Private evidence published and read-back verified at commit "+commit)
+          PY
