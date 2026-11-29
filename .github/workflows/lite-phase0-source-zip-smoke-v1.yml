@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: dex-native-fees-v13-compile
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   source-zip-smoke:
