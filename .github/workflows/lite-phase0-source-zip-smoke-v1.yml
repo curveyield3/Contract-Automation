@@ -76,13 +76,18 @@ jobs:
         id: export_mode
         run: |
           mode="$(jq -r '.mode' .github/smoke-trigger/lite-phase0-source-zip-smoke-v1.json)"
-          if [ "$mode" = "EXPORT_VERIFIED_V21_SOURCE" ]; then
+          if [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ]; then
+            echo "restore=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "restore=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$mode" = "EXPORT_VERIFIED_V21_SOURCE" ] || [ "$mode" = "RESTORE_UPSTREAM_V22_SOURCE" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-node@v4
-        if: steps.export_mode.outputs.enabled != 'true'
+        if: steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.restore == 'true'
         with:
           node-version: '22'
       - uses: actions/setup-python@v5
@@ -345,18 +350,76 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"project_dir={project}\n")
           PY
-      - name: Package verified V21 source and save privately
+      - name: Restore exact upstream Solidity blobs for V22
+        if: steps.export_mode.outputs.restore == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .source-zip-smoke/upstream
+          git init -q .source-zip-smoke/upstream/v3
+          git -C .source-zip-smoke/upstream/v3 fetch --quiet --depth=1 https://github.com/balancer/balancer-v3-monorepo.git 80fd29ce4eb627139694db7fef5aba355759d303
+          git init -q .source-zip-smoke/upstream/reclamm
+          git -C .source-zip-smoke/upstream/reclamm fetch --quiet --depth=1 https://github.com/balancer/reclamm.git 6a13f2c9bec048996a8908f498121b20ec4e6c78
+          python3 - <<'PY'
+          import hashlib, pathlib, subprocess
+          root = pathlib.Path(".source-project/CurveYield_DEX_Simplified_Native_Fees_v5")
+          workspace = root / "workspace"
+          before = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in workspace.rglob("*") if p.is_file()}
+          changed = []
+          checked = set()
+          for name, local_repo, rev, count in [
+              ("balancer-v3-upstream", "v3", "80fd29ce4eb627139694db7fef5aba355759d303", 259),
+              ("balancer-reclamm-upstream", "reclamm", "6a13f2c9bec048996a8908f498121b20ec4e6c78", 11),
+          ]:
+              vendor = workspace / "vendor" / name
+              gitdir = ".source-zip-smoke/upstream/" + local_repo
+              def git(*args):
+                  return subprocess.check_output(["git", "-C", gitdir, *args])
+              assert git("rev-parse", "FETCH_HEAD").decode().strip() == rev
+              files = sorted(vendor.rglob("*.sol"))
+              assert len(files) == count, (name, len(files))
+              for p in files:
+                  rel = p.relative_to(vendor).as_posix()
+                  spec = rev + ":" + rel
+                  blob = git("rev-parse", spec).decode().strip()
+                  original = git("cat-file", "blob", blob)
+                  assert hashlib.sha1(b"blob " + str(len(original)).encode() + b"\0" + original).hexdigest() == blob
+                  if p.read_bytes() != original:
+                      changed.append(p.relative_to(root).as_posix())
+                      p.write_bytes(original)
+                  assert p.read_bytes() == original
+                  checked.add(p.relative_to(root).as_posix())
+              print("Exact upstream bytes verified:", name, count, rev)
+          after = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in workspace.rglob("*") if p.is_file()}
+          assert len(before) == len(after) == 311 and before.keys() == after.keys()
+          assert set(changed) == {n for n in before if before[n] != after[n]}
+          assert set(changed) <= checked and len(checked) == 270
+          custom = [n for n in before if n.startswith("workspace/contracts-repo/") and n.endswith(".sol")]
+          assert len(custom) == 9 and all(before[n] == after[n] for n in custom)
+          print("Custom Solidity files unchanged:", len(custom))
+          print("Replaced vendored Solidity files:", len(changed))
+          for p in changed:
+              print("Restored:", p)
+          manifest = "".join(f"{after[n]}  {n}\n" for n in sorted(after))
+          digest = hashlib.sha256(manifest.encode()).hexdigest()
+          pathlib.Path(".source-zip-smoke/v22-workspace.sha256").write_text(digest + "\n")
+          print("Verified V22 workspace SHA256:", digest)
+          PY
+      - name: Package verified source and save privately
         if: steps.export_mode.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+          RESTORE_UPSTREAM: ${{ steps.export_mode.outputs.restore }}
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import hashlib, os, pathlib, zipfile
           root = pathlib.Path(".source-project/CurveYield_DEX_Simplified_Native_Fees_v5")
-          prefix = "CurveYield_DEX_Simplified_Native_Fees_v21/"
-          out = pathlib.Path(".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v21_source.zip")
+          version = "22" if os.environ["RESTORE_UPSTREAM"] == "true" else "21"
+          prefix = f"CurveYield_DEX_Simplified_Native_Fees_v{version}/"
+          out = pathlib.Path(f".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v{version}_source.zip")
+          expected = pathlib.Path(".source-zip-smoke/v22-workspace.sha256").read_text().strip() if version == "22" else os.environ["V21_WORKSPACE_SHA256"]
           files = sorted(p for p in (root / "workspace").rglob("*") if p.is_file())
           assert len(files) == 311
           with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
@@ -371,11 +434,13 @@ jobs:
               assert len(names) == 311 and len(set(names)) == 311
               manifest = "".join(f"{hashlib.sha256(z.read(n)).hexdigest()}  {n[len(prefix):]}\n" for n in names)
               digest = hashlib.sha256(manifest.encode()).hexdigest()
-              assert digest == os.environ["V21_WORKSPACE_SHA256"], digest
-          print("Verified packaged V21 workspace:", len(names), "files; SHA256", digest)
+              assert digest == expected, digest
+          print(f"Verified packaged V{version} workspace:", len(names), "files; SHA256", digest)
           PY
-          archive=.source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v21_source.zip
-          target=campaigns/CurveYield_DEX_Simplified_Native_Fees_v21_source.zip
+          version=21
+          if [ "$RESTORE_UPSTREAM" = true ]; then version=22; fi
+          archive=".source-zip-smoke/CurveYield_DEX_Simplified_Native_Fees_v${version}_source.zip"
+          target="campaigns/CurveYield_DEX_Simplified_Native_Fees_v${version}_source.zip"
           ref=development/dex-simplified-native-fees-v1
           repo=curveyield3/Audit-Controller
           sha256sum "$archive"
@@ -388,7 +453,7 @@ jobs:
               exit 1
             fi
             base64 -w0 "$archive" > .source-zip-smoke/source-export.b64
-            jq -n --arg branch "$ref" --rawfile content .source-zip-smoke/source-export.b64 '{branch:$branch,message:"Archive exact verified DEX V21 source workspace",content:$content}' > .source-zip-smoke/source-export.json
+            jq -n --arg branch "$ref" --arg version "$version" --rawfile content .source-zip-smoke/source-export.b64 '{branch:$branch,message:("Archive exact verified DEX V"+$version+" source workspace"),content:$content}' > .source-zip-smoke/source-export.json
             gh api --method PUT "repos/$repo/contents/$target" --input .source-zip-smoke/source-export.json > .source-zip-smoke/source-export-result.json
             blob="$(jq -r .content.sha .source-zip-smoke/source-export-result.json)"
             echo "Private archive commit: $(jq -r .commit.sha .source-zip-smoke/source-export-result.json)"
@@ -397,7 +462,7 @@ jobs:
           cmp "$archive" .source-zip-smoke/verified-export.zip
           echo "Private source ZIP verified byte-for-byte: $blob"
       - name: Install locked compiler dependencies
-        if: steps.export_mode.outputs.enabled != 'true'
+        if: steps.export_mode.outputs.enabled != 'true' || steps.export_mode.outputs.restore == 'true'
         id: install
         env:
           PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
@@ -417,6 +482,21 @@ jobs:
           mv node_modules/@openzeppelin/contracts "$compiler_dir/original-openzeppelin-contracts"
           ln -s "$compiler_dir/node_modules/@openzeppelin/contracts" node_modules/@openzeppelin/contracts
           node -e 'const p=require("./node_modules/@openzeppelin/contracts/package.json"); if(p.version!=="5.4.0") process.exit(1); console.log("Resolved OpenZeppelin:",p.version)' >> "$GITHUB_WORKSPACE/.source-zip-smoke/install.log"
+      - name: Compile restored V22 source without deployment
+        if: steps.export_mode.outputs.restore == 'true'
+        env:
+          PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          if npm run ops:compile-curveyield-dex > "$GITHUB_WORKSPACE/.source-zip-smoke/v22-compile.log" 2>&1; then
+            echo "V22 compile successful"
+          else
+            echo "::error::V22 compilation failed; restored source remains unchanged."
+            grep -E 'Error:|TypeError:|DeclarationError:|ParserError:|CompilerError:' "$GITHUB_WORKSPACE/.source-zip-smoke/v22-compile.log" | head -30 || true
+            exit 1
+          fi
       - uses: foundry-rs/foundry-toolchain@v1
         if: steps.export_mode.outputs.enabled != 'true'
         with:
