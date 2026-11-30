@@ -48,7 +48,21 @@ jobs:
           needle = "  if (COMPILE_ONLY) return;"
           assert s.count(needle) == 1
           p.write_text(s.replace(needle, '  if (COMPILE_ONLY) { fs.writeFileSync(process.env.DEX_ARTIFACT_PATH, JSON.stringify(artifacts)); return; }', 1))
+          p = Path("tooling/lib/compileSolc.mjs")
+          s = p.read_text()
+          needle = "  const output = JSON.parse(compiler.compile(JSON.stringify(input), { import: findImports }));"
+          assert s.count(needle) == 1
+          replacement = """  const resolvedSources = {};
+            const output = JSON.parse(compiler.compile(JSON.stringify(input), { import: (name) => {
+              const result = findImports(name);
+              if (result.contents !== undefined) resolvedSources[name] = { content: result.contents };
+              return result;
+            }}));
+            const verificationInput = { ...input, sources: { ...input.sources, ...resolvedSources } };
+            fs.appendFileSync(process.env.DEX_VERIFICATION_PATH, JSON.stringify({ contractNames, compilerVersion: compiler.version(), input: verificationInput }) + '\\n');"""
+          p.write_text(s.replace(needle, replacement, 1))
           PY
+          export DEX_VERIFICATION_PATH="$RUNNER_TEMP/dex-verification-inputs.jsonl"
           export DEX_ARTIFACT_PATH="$RUNNER_TEMP/dex-production-artifacts.json"
           npm run ops:compile-curveyield-dex
           node --input-type=module <<'JS'
@@ -62,6 +76,18 @@ jobs:
             for(let i=0;i<hex.length;i+=4000) console.log('DEX_CODE '+name+' '+i+' '+hex.slice(i,i+4000));
           }
           JS
+          # Export only the production verification inputs, compressed for connector transport.
+          python3 - <<'PY'
+          import os, gzip, base64, json
+          from pathlib import Path
+          b = Path(os.environ["DEX_VERIFICATION_PATH"]).read_bytes()
+          entries = [json.loads(x) for x in b.splitlines()]
+          assert len(entries) == 9 and sum(len(e["contractNames"]) for e in entries) == 18
+          payload = base64.b64encode(gzip.compress(b, mtime=0)).decode()
+          for i in range(0, len(payload), 4000):
+              print("DEX_VERIFY " + str(i) + " " + payload[i:i+4000])
+          print("DEX_VERIFY_LENGTH " + str(len(payload)))
+          PY
           cp deployment-artifacts/*.json "$RUNNER_TEMP/dex-production-build-report.json"
       - name: Preserve exact production build output
         uses: actions/upload-artifact@v4
@@ -70,4 +96,5 @@ jobs:
           path: |
             ${{ runner.temp }}/dex-production-artifacts.json
             ${{ runner.temp }}/dex-production-build-report.json
+            ${{ runner.temp }}/dex-verification-inputs.jsonl
           if-no-files-found: error
