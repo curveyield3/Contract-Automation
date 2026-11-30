@@ -1,0 +1,73 @@
+name: CurveYield DEX production compile
+
+on:
+  push:
+    branches: [curveyield-dex-v39-fraxtal-build]
+    paths: ['.github/workflows/curveyield-dex-production-compile.yml']
+
+permissions:
+  contents: read
+concurrency:
+  group: curveyield-dex-v39-fraxtal-build
+  cancel-in-progress: false
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Retrieve exact already-admitted v39 source
+        env:
+          GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=curveyield3/Audit-Controller
+          commit=dec9769b1645c9528f8900ef6dbb6a21baa400f8
+          archive=campaigns/CurveYield_DEX_Simplified_Native_Fees_v39_source.zip
+          blob="$(gh api "repos/$repo/contents/$archive?ref=$commit" --jq '.sha')"
+          [[ "$blob" =~ ^[a-f0-9]{40}$ ]]
+          gh api "repos/$repo/git/blobs/$blob" --jq '.content' | base64 -d > "$RUNNER_TEMP/dex-v39.zip"
+          echo "b1d013d6e974aca4024c75603b1f7364fc8c9990d2d37952d912beb16d1263a5  $RUNNER_TEMP/dex-v39.zip" | sha256sum -c -
+          unzip -tqq "$RUNNER_TEMP/dex-v39.zip"
+          unzip -q "$RUNNER_TEMP/dex-v39.zip" -d "$RUNNER_TEMP/dex-source"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compile using unchanged production compiler profiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/dex-source/CurveYield_DEX_Simplified_Native_Fees_v39/workspace/contracts-repo/CurveYield DEX"
+          npm ci --ignore-scripts --no-audit --no-fund
+          # Export compiler output from the temporary runner copy only, after its original size checks.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("tooling/scripts/deployCurveYieldDexFresh.mjs")
+          s = p.read_text()
+          needle = "  if (COMPILE_ONLY) return;"
+          assert s.count(needle) == 1
+          p.write_text(s.replace(needle, '  if (COMPILE_ONLY) { fs.writeFileSync(process.env.DEX_ARTIFACT_PATH, JSON.stringify(artifacts)); return; }', 1))
+          PY
+          export DEX_ARTIFACT_PATH="$RUNNER_TEMP/dex-production-artifacts.json"
+          npm run ops:compile-curveyield-dex
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const artifacts=JSON.parse(fs.readFileSync(process.env.DEX_ARTIFACT_PATH,'utf8'));
+          if(Object.keys(artifacts).length!==18) throw Error('Expected 18 production artifacts');
+          for(const [name,a] of Object.entries(artifacts)){
+            if(!/^0x[0-9a-fA-F]+$/.test(a.bytecode)||Object.keys(a.linkReferences||{}).length)throw Error('Invalid or unlinked creation bytecode: '+name);
+            console.log('DEX_META '+name+' '+JSON.stringify({constructor:a.abi.find(x=>x.type==='constructor')?.inputs||[],creationBytes:(a.bytecode.length-2)/2,runtimeBytes:(a.deployedBytecode.length-2)/2}));
+            const hex=a.bytecode.slice(2);
+            for(let i=0;i<hex.length;i+=4000) console.log('DEX_CODE '+name+' '+i+' '+hex.slice(i,i+4000));
+          }
+          JS
+          cp deployment-artifacts/*.json "$RUNNER_TEMP/dex-production-build-report.json"
+      - name: Preserve exact production build output
+        uses: actions/upload-artifact@v4
+        with:
+          name: curveyield-dex-v39-production-build
+          path: |
+            ${{ runner.temp }}/dex-production-artifacts.json
+            ${{ runner.temp }}/dex-production-build-report.json
+          if-no-files-found: error
