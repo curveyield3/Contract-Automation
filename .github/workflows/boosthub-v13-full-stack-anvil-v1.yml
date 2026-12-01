@@ -2,7 +2,7 @@ name: BoostHub v64 exact sdCRV and sdFXN deployment gas diagnostics v2
 on:
   push:
     branches: [simulation/boosthub-v64-vault-deployment-gas-v1]
-    paths: ['github-native-sim/boosthub-v13-full-stack-v1/safe-v62-fork-v2.cjs']
+    paths: ['github-native-sim/boosthub-v13-full-stack-v1/safe-v62-fork-v2.cjs', 'github-native-sim/boosthub-v13-full-stack-v1/fraxtal-v64-artifacts-v1.txt']
 permissions:
   contents: read
 jobs:
@@ -92,8 +92,39 @@ jobs:
           set -euo pipefail
           npm install --prefix "$ROOT/dependencies" --no-save --ignore-scripts --no-audit --no-fund '@openzeppelin-4/contracts@npm:@openzeppelin/contracts@4.9.6' '@openzeppelin/contracts@5.4.0'
           npm install --prefix "$ROOT/runner" --no-save --ignore-scripts --no-audit --no-fund 'ethers@6.15.0'
-          forge build --root "$ROOT" --use 0.8.28 --sizes --skip script --skip test
+          forge build --root "$ROOT" --use 0.8.28 --sizes --skip script --skip test --build-info
+      - name: Export exact Fraxtal deployment artifacts to retained job log
+        if: contains(github.event.head_commit.message, '[fraxtal-v64-artifacts]')
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib,json,hashlib
+          root=pathlib.Path('.safe-v64')
+          for name in ('BeefyCurveYieldVaultv8','StrategyConvexBoostHubStakingV5'):
+              f=root/'build/forge'/f'{name}.sol'/f'{name}.json'
+              a=json.loads(f.read_text())
+              for field in ('bytecode','deployedBytecode'):
+                  obj=a[field]['object']
+                  assert obj.startswith('0x') and len(obj)>2 and len(obj)%2==0
+                  bytes.fromhex(obj[2:])
+                  print('CYD_META',name,field,len(obj[2:])//2,hashlib.sha256(bytes.fromhex(obj[2:])).hexdigest())
+                  for i in range(0,len(obj),1800):
+                      print('CYD_PART',name,field,i//1800,obj[i:i+1800])
+              meta=a.get('metadata',a.get('rawMetadata'))
+              if isinstance(meta,str): meta=json.loads(meta)
+              print('CYD_COMPILER',name,meta['compiler']['version'])
+              print('CYD_CONSTRUCTOR',name,json.dumps([v for v in a['abi'] if v['type']=='constructor'],separators=(',',':')))
+          for f in sorted((root/'build/forge/build-info').glob('*.json')):
+              d=json.loads(f.read_text())
+              inp=d.get('input')
+              if not inp: continue
+              payload=json.dumps(inp,separators=(',',':'),ensure_ascii=True)
+              for i in range(0,len(payload),1800):
+                  print('CYD_INPUT',f.stem,i//1800,payload[i:i+1800])
+          PY
       - name: Replay and measure individual Safe deployment receipts and appended candidates
+        if: ${{ !contains(github.event.head_commit.message, '[fraxtal-v64-artifacts]') }}
         shell: bash
         env:
           NODE_PATH: ${{ github.workspace }}/.safe-v64/runner/node_modules
