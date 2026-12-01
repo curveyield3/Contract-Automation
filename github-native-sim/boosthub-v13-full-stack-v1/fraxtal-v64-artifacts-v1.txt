@@ -1,0 +1,1 @@
+Compile and export only the exact v64 sdFXS vault and staking strategy artifacts for Fraxtal chain 252; no tests or simulation suites.
