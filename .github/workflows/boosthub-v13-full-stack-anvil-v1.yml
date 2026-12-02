@@ -168,6 +168,30 @@ jobs:
               function price_oracle(uint256 i) external view returns (uint256);
           }
           
+          /**
+           * @title CurveYield System Component
+           * @notice CurveYield is a decentralized NGO building optimized DeFi systems for the good of all.
+           *
+           * @dev CurveYield integrates specialized AMM infrastructure, tokenized yield strategies, credit
+           * markets, and protocol-owned liquidity into a unified, capital-efficient liquidity stack governed
+           * by an open, international DAO community.
+           *
+           * Protocol operations are enhanced by cross-chain bridging and messaging, MEV capture systems,
+           * off-chain to on-chain automation, and peer-to-peer data networks.
+           *
+           * This contract is one component of the CurveYield system.
+           *
+           * CurveYield uses proven DeFi primitives where possible and adds targeted coordination and
+           * capital-efficiency-enhancing contracts where needed. Users and integrators must review
+           * CurveYield documentation before use.
+           *
+           * Learn more:
+           * dApp: https://curveyield.com & https://curveyield.org
+           *
+           * Decentralized links may have limited or delayed availability during periods of high network activity:
+           * https://curveyield.eth.limo
+           * https://curveyield.dao -  may require a Brave Browser or an Unstoppable Domains browser plugin to use
+           */
           contract CysdFXSOracle {
               IVaultSharePrice private constant VAULT =
                   IVaultSharePrice(address(bytes20(hex"d1aad66d481d449c4d79f736fe456d261ac9bd5b")));
@@ -197,7 +221,8 @@ jobs:
           import sys,json
           a=json.load(open(sys.argv[1])); print("CREATION_BYTES", (len(a["bytecode"]["object"])-2)//2); print("RUNTIME_BYTES", (len(a["deployedBytecode"]["object"])-2)//2)
           PY
-          : "${RPC_FRAXTAL:?missing existing Fraxtal RPC}"
+          # Standalone non-audit qualification: use official Fraxtal RPC when the configured secret is absent.
+          RPC_FRAXTAL="${RPC_FRAXTAL:-https://rpc.frax.com}"
           test "$(cast chain-id --rpc-url "$RPC_FRAXTAL")" = 252
           BLOCK=$(cast block-number --rpc-url "$RPC_FRAXTAL")
           cast block "$BLOCK" --rpc-url "$RPC_FRAXTAL" --json > "$OUT/upstream-block.json"
