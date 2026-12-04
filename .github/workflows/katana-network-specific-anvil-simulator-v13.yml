@@ -207,7 +207,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        variant: ['baseline']
+        variant: ['optimized']
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -216,7 +216,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: curveyield3/Smart-Contracts
-          ref: 5d11323f7c6d2db70705e3bd772e50cfc870bf74
+          ref: ee36eccadb590fc6002d4cd872268724f01f2905
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -231,14 +231,32 @@ jobs:
           const base='Markets/ProtectedVaultFactory/';
           const deps=process.env.RUNNER_TEMP;
           const variant='${{ matrix.variant }}', vaultVersion=7;
-          for(const [file,version,viaIR] of [['CurveYieldProtectedVaultFactory-v3.sol','28',true],['CurveYieldMorphoTaxVaultFactory_v'+vaultVersion+'.sol','30',true]]){
+          for(const [file,version,viaIR] of [['CurveYieldProtectedVaultFactory-v5.sol','28',true],['CurveYieldMorphoTaxVaultFactory_v'+vaultVersion+'.sol','30',true]]){
             const solc=require(deps+'/solc'+version+'/node_modules/solc');
             const original=fs.readFileSync(base+file,'utf8');
             const originalHash=crypto.createHash('sha256').update(original).digest('hex');
-            const expected=version==='28'?'85918a745a0926a91d3998a955b51885cbee54f9':'a7d2c518e3d21c321586862ffe6f072764f7b01a';
+            const expected=version==='28'?'3733884dd673dac9dd904457c4f7b8fbeab3662f':'a7d2c518e3d21c321586862ffe6f072764f7b01a';
             if(require('child_process').execFileSync('git',['hash-object',base+file],{encoding:'utf8'}).trim()!==expected)throw Error('Unexpected production source '+file);
             let content=original;
             if(version==='28'){
+              const productionInput={language:'Solidity',sources:{[file]:{content:original}},settings:{optimizer:{enabled:true,runs:200},viaIR,evmVersion:'cancun',outputSelection:{'*':{'*':['abi','evm.bytecode.object','evm.deployedBytecode.object','storageLayout']}}}};
+              const prodImports={};
+              const prod=JSON.parse(solc.compile(JSON.stringify(productionInput),{import:p=>{try{const content=fs.readFileSync(path.join(deps,'solc30/node_modules',p.replace('@openzeppelin-4/','@openzeppelin/')),'utf8');prodImports[p]={content};return {contents:content}}catch(e){return {error:String(e)}}}}));
+              for(const e of prod.errors||[])console.log(e.formattedMessage);
+              if((prod.errors||[]).some(e=>e.severity==='error'))throw Error('Exact production compilation failed');
+              Object.assign(productionInput.sources,prodImports);
+              const closedProd=JSON.parse(solc.compile(JSON.stringify(productionInput)));
+              if((closedProd.errors||[]).some(e=>e.severity==='error'))throw Error('Closed production build failed');
+              for(const [name,a] of Object.entries(prod.contracts[file])){
+                const creation=a.evm.bytecode.object,runtime=a.evm.deployedBytecode.object;
+                if(!creation)continue;
+                if(creation!==closedProd.contracts[file][name].evm.bytecode.object||runtime!==closedProd.contracts[file][name].evm.deployedBytecode.object)throw Error('Production build mismatch');
+                console.log('PRODUCTION_SIZE',name,'creation',creation.length/2,'runtime',runtime.length/2);
+                if(runtime.length/2>24576||creation.length/2>49152)throw Error('Production bytecode limit');
+                fs.writeFileSync(name+'.production.json',JSON.stringify(a));
+                if(name==='CurveYieldProtectedVaultController')console.log('STORAGE_LAYOUT',JSON.stringify(a.storageLayout.storage));
+              }
+              fs.writeFileSync(file+'.production.standard.json',JSON.stringify(productionInput));
               for(const [a,b] of [['0x711bCE12269a3a496eFaABB8B9AD5A4485E08A24','0xFcb8b57E56787bB29e130Fca67f3c5a1232975D1'],['block.chainid != 252','block.chainid != 747474']]){
                 if(content.split(a).length!==2)throw Error('Unexpected test substitution: '+a);
                 content=content.replace(a,b);
@@ -335,6 +353,16 @@ jobs:
             const native=new ethers.Contract(nv,nativeAbi,op), ctrl=new ethers.Contract(cc,controllerAbi,op), tax=new ethers.Contract(tw,wrapperAbi,op);
             eq(await native.owner(),cc);eq(await native.curator(),cc);eq(await native.sendAssetsGate(),cc);eq(await ctrl.vault(),nv);eq(await ctrl.taxVault(),tw);eq(await tax.owner(),cc);eq(await tax.morphoVault(),nv);
             assert.equal(await tax.depositFeeBps(),50n);assert.equal(await tax.withdrawalFeeBps(),75n);
+            const impl=await protectedFactory.controllerImplementation();
+            assert.equal((await provider.getCode(cc)).length/2-1,45);
+            assert.equal((await provider.getCode(sc)).length/2-1,45);
+            const logic=new ethers.Contract(impl,controllerAbi,other);
+            await assert.rejects(logic.initializeController.staticCall());
+            await assert.rejects(ctrl.initializeController.staticCall());
+            eq(await stdCtrl.vault(),sv);eq(await ctrl.vault(),nv);
+            assert.equal(await stdCtrl.flatProtocolFeeWad(),E('0.002'));
+            assert.equal(await ctrl.flatProtocolFeeWad(),E('0.002'));
+            console.log('PASS controller clone bytecode and initializer isolation',impl);
             assert.equal(await tax.name(),cfg.name);assert.equal(await tax.symbol(),cfg.symbol);
             assert.equal(await tax.decimals(),18n);eq(await tax.underlying(),asset);
             if(variant==='clone'){
