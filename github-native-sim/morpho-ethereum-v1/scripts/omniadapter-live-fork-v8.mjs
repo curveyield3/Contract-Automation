@@ -790,9 +790,12 @@ async function converterTrial(){
  await tx("set base factory recipient locally",base.connect(feeOwner).setFeeRecipient(feeRecipient),scope);
  await provider.send("anvil_stopImpersonatingAccount",[baseOwner]);
  await reject("incorrect creation fee",()=>extension.createConvertedAdapter.staticCall(va));
- const feeBefore=await provider.getBalance(feeRecipient);
- await tx("create converter through extension",extension.createConvertedAdapter(va,{value:fee,gasLimit:15000000}),scope);
- fail(await provider.getBalance(feeRecipient)===feeBefore+fee,"CONVERTER_FEE_NOT_FORWARDED");
+ const cr=await tx("create converter through extension",extension.createConvertedAdapter(va,{value:fee,gasLimit:15000000}),scope);
+ const feeBefore=await provider.getBalance(feeRecipient,cr.blockNumber-1);
+ const feeAfter=await provider.getBalance(feeRecipient,cr.blockNumber);
+ const feeBlock=await provider.getBlock(cr.blockNumber);
+ console.log("CONVERTER_FEE_BALANCES",String(feeBefore),String(feeAfter),String(fee),feeRecipient,feeBlock.miner);
+ fail(feeAfter===feeBefore+fee,"CONVERTER_FEE_NOT_FORWARDED");
  const ad=await extension.convertedAdapterOf(va);
  const adapter=new ethers.Contract(ad,getArtifact("CurveYieldOmniAdapterConverterV1").abi,signer);
  fail((await adapter.asset()).toLowerCase()===WETH&&
