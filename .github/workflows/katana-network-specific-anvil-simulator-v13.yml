@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   cyvbwbtc-lifecycle:
-    if: ${{ !contains(github.event.head_commit.message, '[cyavkat-morpho-exit]') && !contains(github.event.head_commit.message, '[cyavkat-ltv-swap]') && !contains(github.event.head_commit.message, '[cyavkat-scheduled]') }}
+    if: ${{ github.ref != 'refs/heads/protected-vault-factory-v3' && !contains(github.event.head_commit.message, '[cyavkat-morpho-exit]') && !contains(github.event.head_commit.message, '[cyavkat-ltv-swap]') && !contains(github.event.head_commit.message, '[cyavkat-scheduled]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
 
@@ -98,7 +98,7 @@ jobs:
           fi
 
   cyavkat-morpho-partial-exit:
-    if: ${{ contains(github.event.head_commit.message, '[cyavkat-morpho-exit]') || contains(github.event.head_commit.message, '[cyavkat-ltv-swap]') || contains(github.event.head_commit.message, '[cyavkat-scheduled]') }}
+    if: ${{ github.ref != 'refs/heads/protected-vault-factory-v3' && (contains(github.event.head_commit.message, '[cyavkat-morpho-exit]') || contains(github.event.head_commit.message, '[cyavkat-ltv-swap]') || contains(github.event.head_commit.message, '[cyavkat-scheduled]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
@@ -200,3 +200,168 @@ jobs:
             cyavkat-scheduled-recovery-v15-proposal.json
           if-no-files-found: warn
           retention-days: 30
+
+  protected-vault-v3:
+    if: github.ref == 'refs/heads/protected-vault-factory-v3'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: curveyield3/Smart-Contracts
+          ref: e8845d1072f7f969efe38cf283a3c3dbe79ec738
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compile Katana test-only protected factory and exact tax factory
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/solc28" --no-save --no-package-lock --ignore-scripts solc@0.8.28
+          npm install --prefix "$RUNNER_TEMP/solc30" --no-save --no-package-lock --ignore-scripts solc@0.8.30 @openzeppelin/contracts@4.9.6
+          node <<'NODE'
+          const fs=require('fs'), path=require('path'), crypto=require('crypto');
+          const base='Markets/ProtectedVaultFactory/';
+          const deps=process.env.RUNNER_TEMP;
+          for(const [file,version,viaIR] of [['CurveYieldProtectedVaultFactory-v3.sol','28',true],['CurveYieldMorphoTaxVaultFactory_v5.sol','30',false]]){
+            const solc=require(deps+'/solc'+version+'/node_modules/solc');
+            const original=fs.readFileSync(base+file,'utf8');
+            const originalHash=crypto.createHash('sha256').update(original).digest('hex');
+            const expected=version==='28'?'81a7a0d44141a9385ccdb3f40c812d20165a920a9191772c8b67b96350c7fb64':'bd77b8702f1afbec35413d34744b7b71ae8e48f831cad86ad1164b2d1fed8e21';
+            if(originalHash!==expected)throw Error('Unexpected production source '+file);
+            let content=original;
+            if(version==='28'){
+              for(const [a,b] of [['0x711bCE12269a3a496eFaABB8B9AD5A4485E08A24','0xFcb8b57E56787bB29e130Fca67f3c5a1232975D1'],['block.chainid != 252','block.chainid != 747474']]){
+                if(content.split(a).length!==2)throw Error('Unexpected test substitution: '+a);
+                content=content.replace(a,b);
+              }
+              console.log('TEST_ONLY: Katana factory and chain guard substituted; repository source unchanged');
+            }
+            const input={language:'Solidity',sources:{[file]:{content}},settings:{optimizer:{enabled:true,runs:200},viaIR,evmVersion:'cancun',outputSelection:{'*':{'*':['abi','evm.bytecode.object','evm.deployedBytecode.object']}}}};
+            const imported={};
+            const output=JSON.parse(solc.compile(JSON.stringify(input),{import:p=>{try{const content=fs.readFileSync(path.join(deps,'solc30/node_modules',p.replace('@openzeppelin-4/','@openzeppelin/')),'utf8');imported[p]={content};return {contents:content}}catch(e){return {error:String(e)}}}}));
+            for(const e of output.errors||[])console.log(e.formattedMessage);
+            if((output.errors||[]).some(e=>e.severity==='error'))process.exit(1);
+            Object.assign(input.sources,imported);
+            const closed=JSON.parse(solc.compile(JSON.stringify(input)));
+            if((closed.errors||[]).some(e=>e.severity==='error'))throw Error('Closed build failed');
+            console.log('SOURCE',file,crypto.createHash('sha256').update(content).digest('hex'),solc.version());
+            for(const [name,a] of Object.entries(output.contracts[file])){
+              const creation=a.evm.bytecode.object, runtime=a.evm.deployedBytecode.object;
+              if(!creation)continue;
+              const b=closed.contracts[file][name];
+              if(creation!==b.evm.bytecode.object||runtime!==b.evm.deployedBytecode.object)throw Error('Build mismatch');
+              console.log('SIZE',name,'creation',creation.length/2,'runtime',runtime.length/2);
+              if(runtime.length/2>24576||creation.length/2>49152)throw Error('Bytecode limit '+name);
+              fs.writeFileSync(name+'.json',JSON.stringify(a));
+            }
+            fs.writeFileSync(file+'.standard.json',JSON.stringify(input));
+          }
+          NODE
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+      - name: Isolated Katana fork qualification
+        env:
+          KATANA_UPSTREAM: ${{ secrets.RPC_KATANA }}
+        run: |
+          set -euo pipefail
+          : "${KATANA_UPSTREAM:?Missing configured RPC_KATANA archive endpoint}"
+          echo "::add-mask::$KATANA_UPSTREAM"
+          test "$(timeout 25s cast chain-id --rpc-url "$KATANA_UPSTREAM")" = 747474
+          PIN="$(timeout 25s cast block-number --rpc-url "$KATANA_UPSTREAM")"
+          [[ "$PIN" =~ ^[0-9]+$ ]] && [ "$PIN" -gt 0 ]
+          HASH="$(timeout 25s cast block "$PIN" --field hash --rpc-url "$KATANA_UPSTREAM" | tr -d '\r\n')"
+          [[ "$HASH" =~ ^0x[0-9a-fA-F]{64}$ ]]
+          test "$(timeout 25s cast code 0xFcb8b57E56787bB29e130Fca67f3c5a1232975D1 --block "$PIN" --rpc-url "$KATANA_UPSTREAM")" != 0x
+          anvil --fork-url "$KATANA_UPSTREAM" --fork-block-number "$PIN" --chain-id 747474 --host 127.0.0.1 --port 8545 --silent > "$RUNNER_TEMP/protected-v3-anvil.raw.log" 2>&1 &
+          PID=$!
+          cleanup() { kill "$PID" 2>/dev/null || true; node -e 'const fs=require("fs");const p=process.env.RUNNER_TEMP+"/protected-v3-anvil.raw.log";if(fs.existsSync(p))fs.writeFileSync("protected-v3-anvil.log",fs.readFileSync(p,"utf8").split(process.env.KATANA_UPSTREAM).join("[redacted RPC]"))'; }
+          trap cleanup EXIT
+          ready=0
+          for i in $(seq 1 90); do
+            if [ "$(timeout 5s cast chain-id --rpc-url http://127.0.0.1:8545 2>/dev/null || true)" = 747474 ]; then ready=1; break; fi
+            if ! kill -0 "$PID" 2>/dev/null; then break; fi
+            sleep 2
+          done
+          if [ "$ready" != 1 ]; then echo "::error::Katana Anvil failed to initialize"; exit 1; fi
+          test "$(timeout 25s cast block "$PIN" --field hash --rpc-url http://127.0.0.1:8545 | tr -d '\r\n')" = "$HASH"
+          echo "Pinned Katana fork block $PIN, hash $HASH; all writes LOCAL to Anvil."
+          npm install --prefix "$RUNNER_TEMP/eth-deps" --no-save --no-package-lock --ignore-scripts ethers@6.15.0
+          export NODE_PATH="$RUNNER_TEMP/eth-deps/node_modules"
+          node <<'NODE'
+          const fs=require('fs'), assert=require('node:assert/strict'), {ethers}=require('ethers');
+          const provider=new ethers.JsonRpcProvider('http://127.0.0.1:8545');
+          const gasLimit=20000000n, smallGas=2000000n;
+          const E=ethers.parseEther;
+          const eq=(a,b)=>assert.equal(a.toLowerCase(),b.toLowerCase());
+          const report={};
+          const art=n=>JSON.parse(fs.readFileSync(n+'.json'));
+          async function receipt(label,p){const r=await (await p).wait();assert.equal(r.status,1);report[label]=r.gasUsed.toString();console.log('PASS',label,r.gasUsed.toString(),r.hash);fs.writeFileSync('protected-v3-fork.json',JSON.stringify(report,null,2));return r}
+          async function deploy(name,signer,args){const a=art(name),c=await new ethers.ContractFactory(a.abi,'0x'+a.evm.bytecode.object,signer).deploy(...args,{gasLimit});await receipt('deploy_'+name,Promise.resolve(c.deploymentTransaction()));return c}
+          async function main(){
+            assert.equal((await provider.getNetwork()).chainId,747474n);
+            const block=await provider.getBlock('latest'); report.fork={block:block.number,hash:block.hash};
+            const op=await provider.getSigner(0), other=await provider.getSigner(1), treasury=await provider.getSigner(2);
+            const opAddr=await op.getAddress(), otherAddr=await other.getAddress(), recipient=await treasury.getAddress();
+            const asset='0xEE7D8BCFb72bC1880D0Cf19822eB0A2e6577aB62';
+            const token=new ethers.Contract(asset,['function deposit() payable','function balanceOf(address) view returns(uint256)','function approve(address,uint256) returns(bool)'],op);
+            const nativeAbi=['function owner() view returns(address)','function curator() view returns(address)','function asset() view returns(address)','function sendAssetsGate() view returns(address)','function canSendAssets(address) view returns(bool)','function abdicated(bytes4) view returns(bool)','function deposit(uint256,address) returns(uint256)','function mint(uint256,address) returns(uint256)','function redeem(uint256,address,address) returns(uint256)','function balanceOf(address) view returns(uint256)','function setSendAssetsGate(address)','function performanceFee() view returns(uint256)','function managementFee() view returns(uint256)'];
+            await receipt('fund_WETH',token.deposit({value:E('150')}));
+            const taxFactory=await deploy('CurveYieldMorphoTaxVaultFactoryV5',op,[recipient]);
+            const protectedFactory=await deploy('CurveYieldProtectedVaultFactory',op,[recipient,E('0.1'),await taxFactory.getAddress()]);
+            const cfg={asset,controllerOwner:opAddr,curator:opAddr,allocator:opAddr,sentinel:otherAddr,performanceFeeRecipient:opAddr,managementFeeRecipient:opAddr,performanceFeeWad:0n,managementFeeAnnualWad:0n,name:'Fork vault',symbol:'FV',salt:ethers.id('fork-qualification-v3'),depositFeeBps:50n,withdrawalFeeBps:75n};
+            const args=[cfg.asset,cfg.controllerOwner,cfg.curator,cfg.allocator,cfg.sentinel,cfg.performanceFeeRecipient,cfg.managementFeeRecipient,cfg.performanceFeeWad,cfg.managementFeeAnnualWad,cfg.name,cfg.symbol,cfg.salt];
+            const controllerAbi=art('CurveYieldProtectedVaultController').abi, wrapperAbi=art('CurveYieldMorphoTaxVaultV5').abi;
+            let [sv,sc]=await protectedFactory.createVault.staticCall(...args,{value:E('0.1'),gasLimit});
+            await receipt('standard_creation',protectedFactory.createVault(...args,{value:E('0.1'),gasLimit}));
+            const standard=new ethers.Contract(sv,nativeAbi,op), stdCtrl=new ethers.Contract(sc,controllerAbi,op);
+            eq(await standard.owner(),sc);eq(await standard.curator(),sc);eq(await standard.sendAssetsGate(),ethers.ZeroAddress);eq(await stdCtrl.taxVault(),ethers.ZeroAddress);
+            await receipt('standard_approval',token.approve(sv,ethers.MaxUint256));
+            await receipt('standard_deposit',standard.deposit(E('10'),opAddr,{gasLimit:smallGas}));
+            await receipt('standard_redeem',standard.redeem(await standard.balanceOf(opAddr),opAddr,opAddr,{gasLimit:smallGas}));
+            const [nv,cc,tw]=await protectedFactory.createTaxedVault.staticCall(cfg,{value:E('0.1'),gasLimit});
+            const create=await receipt('taxed_creation',protectedFactory.createTaxedVault(cfg,{value:E('0.1'),gasLimit}));
+            const ev=create.logs.map(l=>{try{return protectedFactory.interface.parseLog(l)}catch{return null}}).find(x=>x?.name==='TaxedVaultCreated');assert(ev);eq(ev.args.vault,nv);eq(ev.args.controller,cc);eq(ev.args.taxVault,tw);
+            const native=new ethers.Contract(nv,nativeAbi,op), ctrl=new ethers.Contract(cc,controllerAbi,op), tax=new ethers.Contract(tw,wrapperAbi,op);
+            eq(await native.owner(),cc);eq(await native.curator(),cc);eq(await native.sendAssetsGate(),cc);eq(await ctrl.vault(),nv);eq(await ctrl.taxVault(),tw);eq(await tax.owner(),cc);eq(await tax.morphoVault(),nv);
+            assert.equal(await tax.depositFeeBps(),50n);assert.equal(await tax.withdrawalFeeBps(),75n);
+            assert.equal(await native.canSendAssets(tw),true);assert.equal(await native.canSendAssets(opAddr),false);
+            const gateSelector=native.interface.getFunction('setSendAssetsGate').selector;assert.equal(await native.abdicated(gateSelector),true);
+            await receipt('native_bypass_approval',token.approve(nv,ethers.MaxUint256));
+            await assert.rejects(native.deposit.staticCall(E('1'),opAddr));await assert.rejects(native.mint.staticCall(E('1'),tw));console.log('PASS direct deposit and mint rejected');
+            await assert.rejects(tax.setDepositFeeBps.staticCall(10n));await assert.rejects(ctrl.connect(other).setDepositFeeBps.staticCall(10n));await assert.rejects(ctrl.connect(other).setWithdrawalFeeBps.staticCall(10n));console.log('PASS unauthorized tax changes rejected');
+            await receipt('tax_approval',token.approve(tw,ethers.MaxUint256));
+            let before=await token.balanceOf(recipient);
+            await receipt('tax_deposit',tax['deposit(uint256,address)'](E('100'),opAddr,{gasLimit:smallGas}));
+            assert.equal(await token.balanceOf(recipient)-before,E('0.05'));
+            assert(await tax.balanceOf(opAddr)>0n);
+            await receipt('configure_deposit',ctrl.setDepositFeeBps(150n));
+            await receipt('configure_withdraw',ctrl.setWithdrawalFeeBps(150n));
+            assert.equal(await tax.depositFeeBps(),150n);assert.equal(await tax.withdrawalFeeBps(),150n);
+            await assert.rejects(ctrl.setDepositFeeBps.staticCall(151n));await assert.rejects(ctrl.setWithdrawalFeeBps.staticCall(151n));console.log('PASS 150 bps accepted and 151 bps rejected');
+            before=await token.balanceOf(recipient);
+            await receipt('legacy_deposit',tax['deposit(uint256)'](E('20'),{gasLimit:smallGas}));
+            assert.equal(await token.balanceOf(recipient)-before,E('0.03'));
+            before=await token.balanceOf(opAddr);
+            await receipt('exact_withdrawal',tax['withdraw(uint256,address,address)'](E('10'),opAddr,opAddr,{gasLimit:smallGas}));
+            assert.equal(await token.balanceOf(opAddr)-before,E('10'));
+            await receipt('redeem',tax.redeem((await tax.balanceOf(opAddr))/4n,opAddr,opAddr,{gasLimit:smallGas}));
+            await receipt('legacy_withdraw',tax['withdraw(uint256)']((await tax.balanceOf(opAddr))/4n,{gasLimit:smallGas}));
+            await receipt('withdraw_all',tax.withdrawAll({gasLimit:smallGas}));assert.equal(await tax.totalSupply(),0n);
+            await receipt('standalone_tax_creation',taxFactory.createVault(sv,'Standalone','ST',150n,150n,otherAddr,{gasLimit}));
+            await assert.rejects(taxFactory.createVault.staticCall(sv,'Invalid','IV',151n,150n,otherAddr,{gasLimit}));await assert.rejects(taxFactory.createVault.staticCall(sv,'Invalid','IV',150n,151n,otherAddr,{gasLimit}));console.log('PASS initial fee cap enforced');
+            console.log('FORK_RESULT',JSON.stringify(report));
+          }
+          main().catch(e=>{console.error(e);process.exitCode=1});
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: protected-vault-v3-build
+          path: |
+            CurveYield*.json
+            protected-v3-fork.json
+            protected-v3-anvil.log
