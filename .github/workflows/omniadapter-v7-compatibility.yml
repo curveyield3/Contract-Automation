@@ -24,12 +24,12 @@ jobs:
           set -euo pipefail
           mkdir -p .omni-v8-contracts .omni-v8-build
           git clone -q --depth 1 --branch omniadapter-converter-v1 https://github.com/curveyield3/Smart-Contracts.git .omni-v8-owned-repo
-          git -C .omni-v8-owned-repo checkout -q 265d6f12aad218ca696ac98bcd8f6d4a84955a6c
-          cp .omni-v8-owned-repo/OmniAdapter/contracts/CurveYieldOmniAdapterV8.sol .omni-v8-contracts/CurveYieldOmniAdapterV8.sol
+          git -C .omni-v8-owned-repo checkout -q 9a0ca9750bf533ee36cae87e1e006a09f3657c17
+          cp .omni-v8-owned-repo/OmniAdapter/contracts/OmniAdapterConverter.sol .omni-v8-contracts/OmniAdapterConverter.sol
           git clone -q --filter=blob:none --no-checkout https://github.com/morpho-org/vault-v2.git .omni-v8-upstream
           git -C .omni-v8-upstream checkout -q 05e440d68b03127b8c62e472f45c3785e5e4d944
           echo 'SOURCE_SHA256'
-          sha256sum .omni-v8-contracts/CurveYieldOmniAdapterV8.sol
+          sha256sum .omni-v8-contracts/OmniAdapterConverter.sol
           echo 'MORPHO_VAULT_V2_SHA'
           git -C .omni-v8-upstream rev-parse HEAD
       - name: Compile exact Solidity 0.8.28 and enforce EIP-170
@@ -51,21 +51,17 @@ jobs:
           python3 - <<'PY'
           import json
           from pathlib import Path
-          for name in ('CurveYieldOmniAdapterV8','CurveYieldOmniAdapterDeployerV8','CurveYieldOmniAdapterConverterV1','CurveYieldOmniAdapterConverterFactoryV1'):
+          for name in ('OmniAdapterConverter','OmniAdapterConverterFactory'):
               arr=list(Path('.omni-v8-build/out').rglob(name+'.json'))
               assert len(arr)==1,(name,arr)
               blob=json.loads(arr[0].read_text())
               size=(len(blob['deployedBytecode']['object'])-2)//2
               print('RUNTIME_BYTES',name,size)
               assert size<=24576,(name,size)
-              if name == 'CurveYieldOmniAdapterConverterFactoryV1':
-                  code=blob['bytecode']['object'].removeprefix('0x')
-                  print('CONVERTER_FACTORY_CREATION_BYTES='+str(len(code)//2))
-                  assert len(code)//2+64<=49152
-              if name == 'CurveYieldOmniAdapterDeployerV8':
+              if name == 'OmniAdapterConverterFactory':
                   import hashlib
                   code=blob['bytecode']['object'].removeprefix('0x')
-                  assert len(code)//2+64<=49152
+                  assert len(code)//2+96<=49152
                   print('DEPLOYER_CREATION_SHA256='+hashlib.sha256(bytes.fromhex(code)).hexdigest())
                   print('DEPLOYER_CREATION_BYTES='+str(len(code)//2))
                   for i in range(0,len(code),4000): print(f'DEPLOYER_PART_{i//4000:02d}='+code[i:i+4000])
@@ -74,7 +70,7 @@ jobs:
                   print('DEPLOYER_METADATA='+json.dumps(meta,separators=(',',':')))
           PY
       - name: Test all supported adapter modes against official Morpho Vault V2
-        if: ${{ !contains(github.event.head_commit.message, '[compile-only]') && !contains(github.event.head_commit.message, '[converter-only]') }}
+        if: ${{ !contains(github.event.head_commit.message, '[compile-only]') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -120,6 +116,20 @@ jobs:
           set -o pipefail
           node github-native-sim/morpho-ethereum-v1/scripts/omniadapter-live-fork-v8.mjs \
             2>&1 | tee .omni-v8-build/live-fork-run.log
+      - name: Qualify unified factory on existing Fraxtal fork engine
+        if: ${{ !contains(github.event.head_commit.message, '[compile-only]') }}
+        env:
+          FRAXTAL_FORK_RPC_URL: ${{ secrets.RPC_FRAXTAL }}
+          OMNI_FRAXTAL_ONLY: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$FRAXTAL_FORK_RPC_URL"
+          test "$(cast chain-id --rpc-url "$FRAXTAL_FORK_RPC_URL")" = 252
+          export FRAXTAL_FORK_BLOCK="$(cast block-number --rpc-url "$FRAXTAL_FORK_RPC_URL")"
+          export FRAXTAL_FORK_HASH="$(cast block "$FRAXTAL_FORK_BLOCK" --field hash --rpc-url "$FRAXTAL_FORK_RPC_URL" | tr -d '\r\n')"
+          [[ "$FRAXTAL_FORK_HASH" =~ ^0x[0-9a-fA-F]{64}$ ]]
+          node github-native-sim/morpho-ethereum-v1/scripts/omniadapter-live-fork-v8.mjs 2>&1 | tee .omni-v8-build/fraxtal-fork-run.log
       - name: Archive source-bound compiler and test results
         if: always()
         uses: actions/upload-artifact@v4
@@ -130,5 +140,7 @@ jobs:
             .omni-v8-build/compatibility-test.log
             .omni-v8-build/live-fork-run.log
             .omni-v8-build/live-fork-evidence-v8.json
+            .omni-v8-build/fraxtal-fork-run.log
+            .omni-v8-build/fraxtal-fork-evidence-v14.json
           if-no-files-found: warn
 

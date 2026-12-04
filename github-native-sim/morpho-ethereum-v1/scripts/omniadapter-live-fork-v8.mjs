@@ -11,7 +11,9 @@
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { ethers } from "ethers";
 import { startAnvilEngine } from "../../../packages/runner/src/anvil-engine.mjs";
-const OUT=".omni-v8-build/live-fork-evidence-v8.json";
+const chainId=process.env.OMNI_FRAXTAL_ONLY==="1"?252:1;
+const ETH_ROUTER="0xa4a533025fef8d3446e7cb8a434824e1ee865b00";
+const OUT=chainId===252?".omni-v8-build/fraxtal-fork-evidence-v14.json":".omni-v8-build/live-fork-evidence-v8.json";
 // Additional user-approved target protocols: only existing harness, no new workflow.
 const EXTENDED_FIVE=[
  {name:"StakeDAO",market:"StakeDAO USDC V2 ERC4626",target:"0x8EDCC305E633d29BFB383872e79401c506cE9E6f",asset:"0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",holder:"0x55fe002aeff02f77364de339a1292923a15844b8",units:6,mode:1},
@@ -21,7 +23,9 @@ const EXTENDED_FIVE=[
  {name:"Pendle",market:"Pendle SY USD3 active mainnet",target:"0xeA3BC608F32847B97965C5e1648BDFCd4C2C40d0",asset:"0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",holder:"0x55fe002aeff02f77364de339a1292923a15844b8",units:6,mode:1}
 ];
 // Pace only upstream reads through the shared engine's existing fetch hook.
-const forkUrl=process.env.ETHEREUM_FORK_RPC_URL;
+const forkUrl=chainId===252?process.env.FRAXTAL_FORK_RPC_URL:process.env.ETHEREUM_FORK_RPC_URL;
+const forkBlock=chainId===252?process.env.FRAXTAL_FORK_BLOCK:process.env.ETHEREUM_FORK_BLOCK;
+const forkHash=chainId===252?process.env.FRAXTAL_FORK_HASH:process.env.ETHEREUM_FORK_HASH;
 let upstreamQueue=Promise.resolve();
 const pacedFetch=(url,options)=>{
  if(url!==forkUrl)return fetch(url,options);
@@ -38,8 +42,8 @@ const pacedFetch=(url,options)=>{
  upstreamQueue=job.then(()=>{},()=>{});
  return job;
 };
-const engine=await startAnvilEngine({artifacts:{},workflow:{steps:[]},chainId:1,
- forkUrl,block:process.env.ETHEREUM_FORK_BLOCK,evmVersion:"cancun",fetchImpl:pacedFetch});
+const engine=await startAnvilEngine({artifacts:{},workflow:{steps:[]},chainId,
+ forkUrl,block:forkBlock,evmVersion:"cancun",fetchImpl:pacedFetch});
 const RPC=engine.url; // Existing shared engine binds exclusively to localhost.
 const USDC="0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
 const WHALE="0x55fe002aeff02f77364de339a1292923a15844b8";
@@ -73,7 +77,7 @@ function bounded(p,ms,label) {
  const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error("STAGE_TIMEOUT "+label+" "+ms+"ms")),ms);});
  return Promise.race([Promise.resolve(p),deadline]).finally(()=>clearTimeout(timer));
 }
-const provider=new ethers.JsonRpcProvider(RPC,{chainId:1,name:"pinned-ethereum-fork"},{staticNetwork:true,cacheTimeout:-1});
+const provider=new ethers.JsonRpcProvider(RPC,{chainId,name:"pinned-local-fork"},{staticNetwork:true,cacheTimeout:-1});
 console.log("FORK_BOOTSTRAP_GET_SIGNER");
 const signer=await bounded(provider.getSigner(0),12000,"getSigner");
 const owner=await bounded(signer.getAddress(),12000,"getSignerAddress");
@@ -83,7 +87,7 @@ const ERC20=new ethers.Interface(["function balanceOf(address) view returns (uin
 const usdc=new ethers.Contract(USDC,ERC20,signer);
 const evidence={schema:"omniadapter-v8-local-anvil-live-fork-evidence",version:"v8",generatedAt:new Date().toISOString(),
  sourceRepository:"curveyield3/Smart-Contracts",executionRepository:"curveyield3/Contract-Automation",
- chainId:1,chain:"ethereum",forkBlock:process.env.ETHEREUM_FORK_BLOCK,forkHash:process.env.ETHEREUM_FORK_HASH,
+ chainId,chain:chainId===252?"fraxtal":"ethereum",forkBlock,forkHash,
  rpc:"localhost-anvil-only",mode:"real-protocol-on-archival-fork",mockMarkets:false,
  snapshots:[],trials:[],extendedFive:[],portfolio:null,receipts:[],errors:[],unverified:[],
  acceptance:"REAL transactions + MORPHO native reads + protocol yield growth + positive share PPS + successful exits"};
@@ -93,7 +97,7 @@ const artifact=(name)=>{
  const j=JSON.parse(readFileSync(".omni-v8-build/out/"+name+".sol/"+name+".json","utf8"));
  return {abi:j.abi,bytecode:j.bytecode.object};
 };
-const V2=artifact("VaultV2"),OMNI=artifact("CurveYieldOmniAdapterV8");
+const V2=artifact("VaultV2"),OMNI=artifact("OmniAdapterConverter");
 const targets=[
  {name:"aave-v3-usdc",protocol:"Aave V3",mode:3,target:AAVE,id:HASH,aux:ZERO,extra:"0x"},
  {name:"spark-aave-v3-usdc",protocol:"Spark",mode:3,target:SPARK,id:HASH,aux:ZERO,extra:"0x"},
@@ -237,7 +241,7 @@ async function setup(scope,assets=5000n*U){
  const vault=await deploy("official VaultV2",V2,[owner,USDC],scope);
  const va=await vault.getAddress();
  await tx("set curator",vault.setCurator(owner),scope);
- const adapter=await deploy("CurveYield OmniAdapter v8",OMNI,[va],scope);
+ const adapter=await deploy("CurveYield OmniAdapter v8",OMNI,[va,ETH_ROUTER],scope);
  const ctx={scope,vault,adapter,positions:[]};
  await snapshot("01-before-vault-deposit",ctx);
  const allowAlloc=vault.interface.encodeFunctionData("setIsAllocator",[owner,true]);
@@ -564,7 +568,7 @@ async function extendedFiveTrial(spec) {
   const vault=await deploy("official VaultV2 for "+spec.name,V2,[owner,spec.asset],scope);
   const va=await vault.getAddress();
   await tx("set curator",vault.setCurator(owner),scope);
-  const adapter=await deploy("OmniAdapter v8 for "+spec.name,OMNI,[va],scope);
+  const adapter=await deploy("OmniAdapter v8 for "+spec.name,OMNI,[va,ETH_ROUTER],scope);
   const ad=await adapter.getAddress();
   const allocRole=vault.interface.encodeFunctionData("setIsAllocator",[owner,true]);
   await tx("submit allocator",vault.submit(allocRole),scope);
@@ -761,7 +765,7 @@ async function converterTrial(){
   "function vaultV2(address,address,bytes32) view returns(address)",
   "function isVaultV2(address) view returns(bool)"
  ],signer);
- const getArtifact=name=>{const j=JSON.parse(readFileSync(".omni-v8-build/out/CurveYieldOmniAdapterV8.sol/"+name+".json","utf8"));return {abi:j.abi,bytecode:j.bytecode.object};};
+ const getArtifact=name=>{const j=JSON.parse(readFileSync(".omni-v8-build/out/OmniAdapterConverter.sol/"+name+".json","utf8"));return {abi:j.abi,bytecode:j.bytecode.object};};
  const reject=async(label,fn)=>{let reverted=false;try{await fn();}catch(e){if(e.code!=="CALL_EXCEPTION")throw e;reverted=true;}fail(reverted,label);console.log("CONVERTER_REJECTION_PASS",label);};
  const weth=new ethers.Contract(WETH,[...ERC20.fragments,"function deposit() payable"],signer);
  const salt=ethers.id("omni-converter-v1-local");
@@ -769,9 +773,8 @@ async function converterTrial(){
  const va=await nativeFactory.vaultV2(owner,WETH,salt);
  fail(await nativeFactory.isVaultV2(va),"CONVERTER_FACTORY_UNREGISTERED_VAULT");
  const vault=new ethers.Contract(va,V2.abi,signer);
- const base=await deploy("existing OmniAdapter factory",getArtifact("CurveYieldOmniAdapterDeployerV8"),[factoryAddress,WAD],scope);
- const extension=await deploy("converter factory extension",getArtifact("CurveYieldOmniAdapterConverterFactoryV1"),[await base.getAddress(),routerAddress],scope);
- await reject("unregistered vault rejected",()=>extension.createConvertedAdapter.staticCall(owner));
+ const factory=await deploy("OmniAdapterConverterFactory",getArtifact("OmniAdapterConverterFactory"),[factoryAddress,WAD,routerAddress],scope);
+ await reject("unregistered vault rejected",()=>factory.createAdapter.staticCall(owner));
  const routeOwner=await router.owner();
  await provider.send("anvil_setBalance",[routeOwner,ethers.toBeHex(100n*WAD)]);
  await provider.send("anvil_impersonateAccount",[routeOwner]);
@@ -782,34 +785,34 @@ async function converterTrial(){
   fail(await router.routeLength(from,to)>0n,"CONVERTER_ROUTE_MISSING");
  }
  await provider.send("anvil_stopImpersonatingAccount",[routeOwner]);
- const baseOwner=await base.owner();
+ const baseOwner=await factory.owner();
  await provider.send("anvil_setBalance",[baseOwner,ethers.toBeHex(100n*WAD)]);
  await provider.send("anvil_impersonateAccount",[baseOwner]);
  const feeOwner=await provider.getSigner(baseOwner),feeRecipient=ethers.getAddress(ethers.dataSlice(ethers.id("curveyield-converter-fee-recipient-v13"),12)),fee=10n**15n;
  await provider.send("anvil_setBalance",[feeRecipient,"0x0"]);
- await tx("set base factory fee locally",base.connect(feeOwner).setCreationFee(fee),scope);
- await tx("set base factory recipient locally",base.connect(feeOwner).setFeeRecipient(feeRecipient),scope);
+ await tx("set base factory fee locally",factory.connect(feeOwner).setCreationFee(fee),scope);
+ await tx("set base factory recipient locally",factory.connect(feeOwner).setFeeRecipient(feeRecipient),scope);
  await provider.send("anvil_stopImpersonatingAccount",[baseOwner]);
- await reject("incorrect creation fee",()=>extension.createConvertedAdapter.staticCall(va));
- fail(await base.creationFee()===fee&&(await base.feeRecipient()).toLowerCase()===feeRecipient.toLowerCase(),"CONVERTER_FEE_POLICY_MISMATCH");
+ await reject("incorrect creation fee",()=>factory.createAdapter.staticCall(va));
+ fail(await factory.creationFee()===fee&&(await factory.feeRecipient()).toLowerCase()===feeRecipient.toLowerCase(),"CONVERTER_FEE_POLICY_MISMATCH");
  const balanceBefore=BigInt(await provider.send("eth_getBalance",[feeRecipient,"latest"]));
- const cr=await tx("create converter through extension",extension.createConvertedAdapter(va,{value:fee,gasLimit:15000000}),scope);
+ const cr=await tx("create converter through factory",factory.createAdapter(va,{value:fee,gasLimit:15000000}),scope);
  const feeBefore=BigInt(await provider.send("eth_getBalance",[feeRecipient,ethers.toQuantity(cr.blockNumber-1)]));
  const feeAfter=BigInt(await provider.send("eth_getBalance",[feeRecipient,ethers.toQuantity(cr.blockNumber)]));
  const latestBalance=BigInt(await provider.send("eth_getBalance",[feeRecipient,"latest"]));
  const receipt=await provider.getTransactionReceipt(cr.hash);
- const event=receipt.logs.filter(l=>l.address.toLowerCase()===extension.target.toLowerCase()).map(l=>{try{return extension.interface.parseLog(l)}catch{return null}}).find(l=>l?.name==="ConvertedAdapterCreated");
+ const event=receipt.logs.filter(l=>l.address.toLowerCase()===factory.target.toLowerCase()).map(l=>{try{return factory.interface.parseLog(l)}catch{return null}}).find(l=>l?.name==="OmniAdapterCreated");
  console.log("CONVERTER_FEE_BALANCES",String(balanceBefore),String(feeBefore),String(feeAfter),String(latestBalance),String(fee),feeRecipient,event?.args?.map(String));
  if(latestBalance!==balanceBefore+fee||feeAfter!==feeBefore+fee){
   try{console.log("CONVERTER_FEE_TRACE",JSON.stringify(await provider.send("debug_traceTransaction",[cr.hash,{tracer:"callTracer"}])))}catch(e){console.log("CONVERTER_FEE_TRACE_UNAVAILABLE",e.shortMessage??e.message)}
  }
  fail(event&&event.args[2]===fee&&event.args[3].toLowerCase()===feeRecipient.toLowerCase(),"CONVERTER_FEE_EVENT_MISMATCH");
  fail(latestBalance===balanceBefore+fee&&feeAfter===feeBefore+fee,"CONVERTER_FEE_NOT_FORWARDED");
- const ad=await extension.convertedAdapterOf(va);
- const adapter=new ethers.Contract(ad,getArtifact("CurveYieldOmniAdapterConverterV1").abi,signer);
+ const ad=await factory.adapterOf(va);
+ const adapter=new ethers.Contract(ad,getArtifact("OmniAdapterConverter").abi,signer);
  fail((await adapter.asset()).toLowerCase()===WETH&&
       (await adapter.parentVault()).toLowerCase()===va.toLowerCase()&&(await adapter.swapper()).toLowerCase()===routerAddress,"CONVERTER_BINDING");
- await reject("duplicate converter",()=>extension.createConvertedAdapter.staticCall(va,{value:fee}));
+ await reject("duplicate converter",()=>factory.createAdapter.staticCall(va,{value:fee}));
  await tx("set curator",vault.setCurator(owner),scope);
  for(const [method,args] of [["setIsAllocator",[owner,true]],["addAdapter",[ad]]]){
   await tx("submit "+method,vault.submit(vault.interface.encodeFunctionData(method,args)),scope);
@@ -849,21 +852,48 @@ async function converterTrial(){
  const before=await weth.balanceOf(owner);
  await tx("withdraw user WETH",vault.withdraw(WAD/5n,owner,owner,{gasLimit:9000000}),scope);
  fail(await weth.balanceOf(owner)===before+WAD/5n,"CONVERTER_USER_PAYOUT");
- evidence.converter={status:"PROVEN_LOCAL_FORK",vault:va,adapter:ad,baseFactory:await base.getAddress(),extension:await extension.getAddress(),router:routerAddress,routeConfiguredLocally:true,fee,positions:records,realAssets:real,marketCount:await adapter.marketCount(),vaultAssets:await vault.totalAssets(),receipts:evidence.receipts.length};
+ evidence.converter={status:"PROVEN_LOCAL_FORK",vault:va,adapter:ad,factory:await factory.getAddress(),router:routerAddress,routeConfiguredLocally:true,fee,positions:records,realAssets:real,marketCount:await adapter.marketCount(),vaultAssets:await vault.totalAssets(),receipts:evidence.receipts.length};
  save();console.log("CONVERTER_LOCAL_FORK_PASS",JSON.stringify(x(evidence.converter)));
 }
 
+async function fraxtalFactoryTrial(){
+ const scope="fraxtal-unified-factory";
+ const factoryAddress="0x711bce12269a3a496efaabb8b9ad5a4485e08a24",routerAddress="0xb682c1af03d79803eb8f6dd9c88e620bdb2d8a53",underlying="0xfc00000000000000000000000000000000000001";
+ for(const addr of [factoryAddress,routerAddress,underlying])fail((await provider.getCode(addr)).length>2,"MISSING_FRAXTAL_CODE "+addr);
+ const nativeFactory=new ethers.Contract(factoryAddress,["function createVaultV2(address,address,bytes32) returns(address)","function vaultV2(address,address,bytes32) view returns(address)","function isVaultV2(address) view returns(bool)"],signer);
+ const salt=ethers.id("omni-adapter-converter-v14-fraxtal");
+ await tx("create official frxUSD vault",nativeFactory.createVaultV2(owner,underlying,salt,{gasLimit:15000000}),scope);
+ const va=await nativeFactory.vaultV2(owner,underlying,salt);
+ fail(await nativeFactory.isVaultV2(va),"FRAXTAL_VAULT_REGISTRY");
+ const getArtifact=name=>{const j=JSON.parse(readFileSync(".omni-v8-build/out/OmniAdapterConverter.sol/"+name+".json","utf8"));return {abi:j.abi,bytecode:j.bytecode.object};};
+ const factory=await deploy("OmniAdapterConverterFactory",getArtifact("OmniAdapterConverterFactory"),[factoryAddress,WAD,routerAddress],scope);
+ fail((await factory.vaultFactory()).toLowerCase()===factoryAddress&&(await factory.swapper()).toLowerCase()===routerAddress&&await factory.maximumCreationFee()===WAD&&await factory.creationFee()===0n,"FRAXTAL_FACTORY_CONFIG");
+ const reject=async(label,fn)=>{let reverted=false;try{await fn();}catch(e){if(e.code!=="CALL_EXCEPTION")throw e;reverted=true;}fail(reverted,label);};
+ await reject("unregistered vault",()=>factory.createAdapter.staticCall(owner));
+ await reject("incorrect fee",()=>factory.createAdapter.staticCall(va,{value:1n}));
+ await tx("create converter",factory.createAdapter(va,{gasLimit:15000000}),scope);
+ const ad=await factory.adapterOf(va),adapter=new ethers.Contract(ad,getArtifact("OmniAdapterConverter").abi,signer);
+ fail((await adapter.parentVault()).toLowerCase()===va.toLowerCase()&&(await adapter.asset()).toLowerCase()===underlying&&(await adapter.swapper()).toLowerCase()===routerAddress&&await adapter.realAssets()===0n&&await adapter.marketCount()===0n,"FRAXTAL_ADAPTER_BINDING");
+ await reject("duplicate converter",()=>factory.createAdapter.staticCall(va));
+ evidence.converter={status:"PROVEN_LOCAL_FRAXTAL_FACTORY",factory:await factory.getAddress(),adapter:ad,vault:va,router:routerAddress,receipts:evidence.receipts.length};
+ save();console.log("FRAXTAL_FACTORY_PASS",JSON.stringify(x(evidence.converter)));
+}
 async function main(){
  console.log("FORK_MAIN_START");
- const info=await bounded(provider.getNetwork(),15000,"getNetwork");fail(info.chainId===1n,"WRONG_NETWORK");
+ const info=await bounded(provider.getNetwork(),15000,"getNetwork");fail(info.chainId===BigInt(chainId),"WRONG_NETWORK");
  console.log("FORK_NETWORK_VERIFIED",String(info.chainId));
- const pin=Number(process.env.ETHEREUM_FORK_BLOCK);fail(Number.isSafeInteger(pin)&&pin>1,"MISSING_PIN");
+ const pin=Number(forkBlock);fail(Number.isSafeInteger(pin)&&pin>1,"MISSING_PIN");
  console.log("FORK_PIN_LOOKUP_START",pin);
- const original=await bounded(provider.getBlock(pin),15000,"pinned-getBlock");fail(original&&original.hash.toLowerCase()===process.env.ETHEREUM_FORK_HASH?.toLowerCase(),"FORK_BLOCK_HASH_MISMATCH");
+ const original=await bounded(provider.getBlock(pin),15000,"pinned-getBlock");fail(original&&original.hash.toLowerCase()===forkHash?.toLowerCase(),"FORK_BLOCK_HASH_MISMATCH");
  console.log("FORK_PIN_MATCH",pin,original.hash);
+ if(chainId===252){
+  evidence.forkVerified=true;evidence.runnerSha=process.env.GITHUB_SHA;
+  evidence.contractSourceSha=ethers.sha256(ethers.toUtf8Bytes(readFileSync(".omni-v8-contracts/OmniAdapterConverter.sol","utf8")));
+  await fraxtalFactoryTrial();return;
+ }
  if(process.env.OMNI_CONVERTER_ONLY==="1"){
   evidence.forkVerified=true;evidence.runnerSha=process.env.GITHUB_SHA;
-  evidence.contractSourceSha=ethers.sha256(ethers.toUtf8Bytes(readFileSync(".omni-v8-contracts/CurveYieldOmniAdapterV8.sol","utf8")));
+  evidence.contractSourceSha=ethers.sha256(ethers.toUtf8Bytes(readFileSync(".omni-v8-contracts/OmniAdapterConverter.sol","utf8")));
   await converterTrial();return;
  }
  for(const addr of [USDC,AAVE,SPARK,COMET,FLUID,YEARNV3,YEARNV2,EULER,MORPHOV1,MORPHOBLUE,BEEFY,AAVE4,DOLOMITE_ROUTER,DOLOMITE_MARGIN,...IPOR_ALTERNATIVES]){
@@ -872,7 +902,7 @@ async function main(){
   console.log("FORK_CODE_PREFLIGHT_OK",addr,code.length);
  }
  evidence.forkVerified=true;evidence.runnerSha=process.env.GITHUB_SHA;
- evidence.contractSourceSha=ethers.sha256(ethers.toUtf8Bytes(readFileSync(".omni-v8-contracts/CurveYieldOmniAdapterV8.sol","utf8")));
+ evidence.contractSourceSha=ethers.sha256(ethers.toUtf8Bytes(readFileSync(".omni-v8-contracts/OmniAdapterConverter.sol","utf8")));
  evidence.upstreamMorphoVaultV2Sha="05e440d68b03127b8c62e472f45c3785e5e4d944";
  console.log("FORK_WHALE_IMPERSONATION_START",WHALE);
  await bounded(provider.send("anvil_setBalance",[WHALE,ethers.toBeHex(100n*10n**18n)]),12000,"anvil-setBalance");

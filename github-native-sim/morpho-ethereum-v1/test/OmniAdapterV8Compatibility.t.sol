@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
-import "../../../.omni-v8-contracts/CurveYieldOmniAdapterV8.sol";
+import "../../../.omni-v8-contracts/OmniAdapterConverter.sol";
 import "../../../.omni-v8-upstream/src/VaultV2.sol";
 
 // The parent is the exact upstream Morpho VaultV2, not a test double.
@@ -152,12 +152,12 @@ contract HarnessDolomiteRouter {
 contract OmniAdapterV8CompatibilityTest {
     HarnessToken internal token;
     VaultV2 internal vault;
-    CurveYieldOmniAdapterV8 internal adapter;
+    OmniAdapterConverter internal adapter;
     function setUp() public {
         token=new HarnessToken();
         vault=new VaultV2(address(this),address(token));
         vault.setCurator(address(this));
-        adapter=new CurveYieldOmniAdapterV8(address(vault));
+        adapter=new OmniAdapterConverter(address(vault),address(token));
         _timelock(abi.encodeCall(vault.setIsAllocator,(address(this),true)));
         vault.setIsAllocator(address(this),true);
         _timelock(abi.encodeCall(vault.addAdapter,(address(adapter))));
