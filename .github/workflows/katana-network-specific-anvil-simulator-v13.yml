@@ -207,7 +207,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        variant: ['optimized']
+        variant: ['direct-gate']
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -216,7 +216,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: curveyield3/Smart-Contracts
-          ref: ee36eccadb590fc6002d4cd872268724f01f2905
+          ref: 8e011146bea8b9e4571eb0eb0dc38d6cc968181a
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -230,12 +230,12 @@ jobs:
           const fs=require('fs'), path=require('path'), crypto=require('crypto');
           const base='Markets/ProtectedVaultFactory/';
           const deps=process.env.RUNNER_TEMP;
-          const variant='${{ matrix.variant }}', vaultVersion=7;
-          for(const [file,version,viaIR] of [['CurveYieldProtectedVaultFactory-v5.sol','28',true],['CurveYieldMorphoTaxVaultFactory_v'+vaultVersion+'.sol','30',true]]){
+          const variant='${{ matrix.variant }}', vaultVersion=9;
+          for(const [file,version,viaIR] of [['CurveYieldProtectedVaultFactory-v6.sol','28',true],['CurveYieldMorphoTaxVaultFactory_v'+vaultVersion+'.sol','30',true]]){
             const solc=require(deps+'/solc'+version+'/node_modules/solc');
             const original=fs.readFileSync(base+file,'utf8');
             const originalHash=crypto.createHash('sha256').update(original).digest('hex');
-            const expected=version==='28'?'3733884dd673dac9dd904457c4f7b8fbeab3662f':'a7d2c518e3d21c321586862ffe6f072764f7b01a';
+            const expected=version==='28'?'e1b4fe4a484cc5a601041f9e0c4107110eaa6707':'7e12f71bbd5a4deaab23eeb01c4f421360340444';
             if(require('child_process').execFileSync('git',['hash-object',base+file],{encoding:'utf8'}).trim()!==expected)throw Error('Unexpected production source '+file);
             let content=original;
             if(version==='28'){
@@ -317,7 +317,7 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/eth-deps/node_modules"
           node <<'NODE'
           const fs=require('fs'), assert=require('node:assert/strict'), {ethers}=require('ethers');
-          const variant='${{ matrix.variant }}', vaultVersion=7;
+          const variant='${{ matrix.variant }}', vaultVersion=9;
           const provider=new ethers.JsonRpcProvider('http://127.0.0.1:8545');
           const gasLimit=20000000n, smallGas=2000000n;
           const E=ethers.parseEther;
@@ -351,7 +351,7 @@ jobs:
             const create=await receipt('taxed_creation',protectedFactory.createTaxedVault(cfg,{value:E('0.1'),gasLimit}));
             const ev=create.logs.map(l=>{try{return protectedFactory.interface.parseLog(l)}catch{return null}}).find(x=>x?.name==='TaxedVaultCreated');assert(ev);eq(ev.args.vault,nv);eq(ev.args.controller,cc);eq(ev.args.taxVault,tw);
             const native=new ethers.Contract(nv,nativeAbi,op), ctrl=new ethers.Contract(cc,controllerAbi,op), tax=new ethers.Contract(tw,wrapperAbi,op);
-            eq(await native.owner(),cc);eq(await native.curator(),cc);eq(await native.sendAssetsGate(),cc);eq(await ctrl.vault(),nv);eq(await ctrl.taxVault(),tw);eq(await tax.owner(),cc);eq(await tax.morphoVault(),nv);
+            eq(await native.owner(),cc);eq(await native.curator(),cc);eq(await native.sendAssetsGate(),tw);eq(await ctrl.vault(),nv);eq(await ctrl.taxVault(),tw);eq(await tax.owner(),cc);eq(await tax.morphoVault(),nv);
             assert.equal(await tax.depositFeeBps(),50n);assert.equal(await tax.withdrawalFeeBps(),75n);
             const impl=await protectedFactory.controllerImplementation();
             assert.equal((await provider.getCode(cc)).length/2-1,45);
@@ -373,8 +373,12 @@ jobs:
               await assert.rejects(tax.connect(other).initialize.staticCall(nv,'X','X',0n,0n,otherAddr));
               console.log('PASS immutable clone runtime and initializer locks',impl);
             }
-            assert.equal(await native.canSendAssets(tw),true);assert.equal(await native.canSendAssets(opAddr),false);
+            assert.equal(await native.canSendAssets(tw),true);assert.equal(await native.canSendAssets(opAddr),false);assert.equal(await native.canSendAssets(cc),false);assert.equal(await native.canSendAssets(ethers.ZeroAddress),false);assert.equal(await tax.canSendAssets(tw),true);assert.equal(await tax.canSendAssets(opAddr),false);assert.equal(await tax.canSendAssets(cc),false);
             const gateSelector=native.interface.getFunction('setSendAssetsGate').selector;assert.equal(await native.abdicated(gateSelector),true);
+            const changeGate=native.interface.encodeFunctionData('setSendAssetsGate',[ethers.ZeroAddress]);
+            await assert.rejects(native.setSendAssetsGate.staticCall(ethers.ZeroAddress));
+            await assert.rejects(ctrl.executeCuratorAction.staticCall(changeGate));
+            console.log('PASS direct tax-vault gate, controller excluded and gate permanently abdicated');
             await receipt('native_bypass_approval',token.approve(nv,ethers.MaxUint256));
             await assert.rejects(native.deposit.staticCall(E('1'),opAddr));await assert.rejects(native.mint.staticCall(E('1'),tw));console.log('PASS direct deposit and mint rejected');
             await assert.rejects(tax.setDepositFeeBps.staticCall(10n));await assert.rejects(ctrl.connect(other).setDepositFeeBps.staticCall(10n));await assert.rejects(ctrl.connect(other).setWithdrawalFeeBps.staticCall(10n));console.log('PASS unauthorized tax changes rejected');
