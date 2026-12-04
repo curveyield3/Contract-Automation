@@ -147,7 +147,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: curveyield3/Smart-Contracts
-          ref: d3453b646b1129319a0f5bd71ff127f5b390da2b
+          ref: 874c8d934a785a9e29c731e678193d69d0482a16
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
