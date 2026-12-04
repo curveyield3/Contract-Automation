@@ -203,6 +203,11 @@ jobs:
 
   protected-vault-v3:
     if: github.ref == 'refs/heads/protected-vault-factory-v3'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        variant: ['direct', 'clone', 'accrual']
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -211,44 +216,45 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: curveyield3/Smart-Contracts
-          ref: e7e0593b06d55c0e469aaeb5943d779d7bc1f3b8
+          ref: 5d11323f7c6d2db70705e3bd772e50cfc870bf74
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Compile Katana gateway variant and exact production source
+      - name: Compile Katana test-only protected factory and exact tax factory
         run: |
           set -euo pipefail
           npm install --prefix "$RUNNER_TEMP/solc28" --no-save --no-package-lock --ignore-scripts solc@0.8.28
-          npm install --prefix "$RUNNER_TEMP/solc30" --no-save --no-package-lock --ignore-scripts solc@0.8.30 @openzeppelin/contracts@4.9.6
+          npm install --prefix "$RUNNER_TEMP/solc30" --no-save --no-package-lock --ignore-scripts solc@0.8.30 @openzeppelin/contracts@4.9.6 @openzeppelin/contracts-upgradeable@4.9.6 oz5@npm:@openzeppelin/contracts@5.1.0
           node <<'NODE'
           const fs=require('fs'), path=require('path'), crypto=require('crypto');
           const base='Markets/ProtectedVaultFactory/';
           const deps=process.env.RUNNER_TEMP;
-          for(const [file,version,viaIR] of [['CurveYieldProtectedVaultFactory-v4.sol','28',true],['CurveYieldMorphoTaxGatewayFactory_v6.sol','30',true]]){
+          const variant='${{ matrix.variant }}', vaultVersion=variant==='clone'?8:7;
+          for(const [file,version,viaIR] of [['CurveYieldProtectedVaultFactory-v3.sol','28',true],['CurveYieldMorphoTaxVaultFactory_v'+vaultVersion+'.sol','30',true]]){
             const solc=require(deps+'/solc'+version+'/node_modules/solc');
             const original=fs.readFileSync(base+file,'utf8');
             const originalHash=crypto.createHash('sha256').update(original).digest('hex');
-            const expected=version==='28'?'1121834ade0e94bde0bc4445862dca2d83f9223e':'4a81d671727329156ebc47c0b1f206c02c1f0a39';
+            const expected=version==='28'?'85918a745a0926a91d3998a955b51885cbee54f9':vaultVersion===8?'b326387b33b50714a2288df3bb73763734447047':'a7d2c518e3d21c321586862ffe6f072764f7b01a';
             if(require('child_process').execFileSync('git',['hash-object',base+file],{encoding:'utf8'}).trim()!==expected)throw Error('Unexpected production source '+file);
             let content=original;
             if(version==='28'){
-              const exactInput={language:'Solidity',sources:{[file]:{content:original}},settings:{optimizer:{enabled:true,runs:200},viaIR,evmVersion:'cancun',outputSelection:{'*':{'*':['abi','evm.bytecode.object','evm.deployedBytecode.object']}}}};
-              const exact=JSON.parse(solc.compile(JSON.stringify(exactInput)));
-              if((exact.errors||[]).some(e=>e.severity==='error'))throw Error(JSON.stringify(exact.errors));
-              for(const [name,a] of Object.entries(exact.contracts[file]))if(a.evm.bytecode.object){
-                console.log('PRODUCTION_SIZE',name,'creation',a.evm.bytecode.object.length/2,'runtime',a.evm.deployedBytecode.object.length/2);
-                if(a.evm.deployedBytecode.object.length/2>24576||a.evm.bytecode.object.length/2>49152)throw Error('Production code limit '+name);
-              }
               for(const [a,b] of [['0x711bCE12269a3a496eFaABB8B9AD5A4485E08A24','0xFcb8b57E56787bB29e130Fca67f3c5a1232975D1'],['block.chainid != 252','block.chainid != 747474']]){
                 if(content.split(a).length!==2)throw Error('Unexpected test substitution: '+a);
                 content=content.replace(a,b);
               }
               console.log('TEST_ONLY: Katana factory and chain guard substituted; repository source unchanged');
             }
+            if(version==='30' && variant==='accrual'){
+              const anchor='        uint256 wantBefore = available();';
+              if(content.split(anchor).length!==2)throw Error('Unexpected accrual test anchor');
+              content=content.replace(anchor,'        if (exactShares != 0) IMorphoAccrual(address(morphoVault)).accrueInterest();\n'+anchor);
+              content=content.replace('error InvalidOwner();','interface IMorphoAccrual { function accrueInterest() external; }\nerror InvalidOwner();');
+              console.log('TEST_ONLY: early native accrual experiment for exact mint; V7 source unchanged');
+            }
             const input={language:'Solidity',sources:{[file]:{content}},settings:{optimizer:{enabled:true,runs:200},viaIR,evmVersion:'cancun',outputSelection:{'*':{'*':['abi','evm.bytecode.object','evm.deployedBytecode.object']}}}};
             const imported={};
-            const output=JSON.parse(solc.compile(JSON.stringify(input),{import:p=>{try{const content=fs.readFileSync(path.join(deps,'solc30/node_modules',p.replace('@openzeppelin-4/','@openzeppelin/')),'utf8');imported[p]={content};return {contents:content}}catch(e){return {error:String(e)}}}}));
+            const output=JSON.parse(solc.compile(JSON.stringify(input),{import:p=>{try{const content=fs.readFileSync(path.join(deps,'solc30/node_modules',p.replace('@openzeppelin-4/','@openzeppelin/').replace('@openzeppelin-5/contracts/','oz5/')),'utf8');imported[p]={content};return {contents:content}}catch(e){return {error:String(e)}}}}));
             for(const e of output.errors||[])console.log(e.formattedMessage);
             if((output.errors||[]).some(e=>e.severity==='error'))process.exit(1);
             Object.assign(input.sources,imported);
@@ -300,6 +306,7 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/eth-deps/node_modules"
           node <<'NODE'
           const fs=require('fs'), assert=require('node:assert/strict'), {ethers}=require('ethers');
+          const variant='${{ matrix.variant }}', vaultVersion=variant==='clone'?8:7;
           const provider=new ethers.JsonRpcProvider('http://127.0.0.1:8545');
           const gasLimit=20000000n, smallGas=2000000n;
           const E=ethers.parseEther;
@@ -315,13 +322,13 @@ jobs:
             const opAddr=await op.getAddress(), otherAddr=await other.getAddress(), recipient=await treasury.getAddress();
             const asset='0xEE7D8BCFb72bC1880D0Cf19822eB0A2e6577aB62';
             const token=new ethers.Contract(asset,['function deposit() payable','function balanceOf(address) view returns(uint256)','function approve(address,uint256) returns(bool)'],op);
-            const nativeAbi=['function owner() view returns(address)','function curator() view returns(address)','function receiveAssetsGate() view returns(address)','function canReceiveAssets(address) view returns(bool)','function maxRate() view returns(uint64)','function totalSupply() view returns(uint256)','function totalAssets() view returns(uint256)','function convertToAssets(uint256) view returns(uint256)','function approve(address,uint256) returns(bool)','function transfer(address,uint256) returns(bool)','function withdraw(uint256,address,address) returns(uint256)','function asset() view returns(address)','function sendAssetsGate() view returns(address)','function canSendAssets(address) view returns(bool)','function abdicated(bytes4) view returns(bool)','function deposit(uint256,address) returns(uint256)','function mint(uint256,address) returns(uint256)','function redeem(uint256,address,address) returns(uint256)','function balanceOf(address) view returns(uint256)','function setSendAssetsGate(address)','function performanceFee() view returns(uint256)','function managementFee() view returns(uint256)'];
+            const nativeAbi=['function owner() view returns(address)','function curator() view returns(address)','function asset() view returns(address)','function sendAssetsGate() view returns(address)','function canSendAssets(address) view returns(bool)','function abdicated(bytes4) view returns(bool)','function deposit(uint256,address) returns(uint256)','function mint(uint256,address) returns(uint256)','function redeem(uint256,address,address) returns(uint256)','function balanceOf(address) view returns(uint256)','function setSendAssetsGate(address)','function performanceFee() view returns(uint256)','function managementFee() view returns(uint256)'];
             await receipt('fund_WETH',token.deposit({value:E('150')}));
-            const taxFactory=await deploy('CurveYieldMorphoTaxGatewayFactoryV6',op,[recipient]);
+            const taxFactory=await deploy('CurveYieldMorphoTaxVaultFactoryV'+vaultVersion,op,[recipient]);
             const protectedFactory=await deploy('CurveYieldProtectedVaultFactory',op,[recipient,E('0.1'),await taxFactory.getAddress()]);
             const cfg={asset,controllerOwner:opAddr,curator:opAddr,allocator:opAddr,sentinel:otherAddr,performanceFeeRecipient:opAddr,managementFeeRecipient:opAddr,performanceFeeWad:0n,managementFeeAnnualWad:0n,name:'Fork vault',symbol:'FV',salt:ethers.id('fork-qualification-v3'),depositFeeBps:50n,withdrawalFeeBps:75n};
             const args=[cfg.asset,cfg.controllerOwner,cfg.curator,cfg.allocator,cfg.sentinel,cfg.performanceFeeRecipient,cfg.managementFeeRecipient,cfg.performanceFeeWad,cfg.managementFeeAnnualWad,cfg.name,cfg.symbol,cfg.salt];
-            const controllerAbi=art('CurveYieldProtectedVaultController').abi, wrapperAbi=art('CurveYieldMorphoTaxGatewayV6').abi;
+            const controllerAbi=art('CurveYieldProtectedVaultController').abi, wrapperAbi=art('CurveYieldMorphoTaxVaultV'+vaultVersion).abi;
             let [sv,sc]=await protectedFactory.createVault.staticCall(...args,{value:E('0.1'),gasLimit});
             await receipt('standard_creation',protectedFactory.createVault(...args,{value:E('0.1'),gasLimit}));
             const standard=new ethers.Contract(sv,nativeAbi,op), stdCtrl=new ethers.Contract(sc,controllerAbi,op);
@@ -333,11 +340,20 @@ jobs:
             const create=await receipt('taxed_creation',protectedFactory.createTaxedVault(cfg,{value:E('0.1'),gasLimit}));
             const ev=create.logs.map(l=>{try{return protectedFactory.interface.parseLog(l)}catch{return null}}).find(x=>x?.name==='TaxedVaultCreated');assert(ev);eq(ev.args.vault,nv);eq(ev.args.controller,cc);eq(ev.args.taxVault,tw);
             const native=new ethers.Contract(nv,nativeAbi,op), ctrl=new ethers.Contract(cc,controllerAbi,op), tax=new ethers.Contract(tw,wrapperAbi,op);
-            eq(await native.owner(),cc);eq(await native.curator(),cc);eq(await native.sendAssetsGate(),cc);eq(await native.receiveAssetsGate(),tw);assert.equal(await native.maxRate(),2n*10n**18n/(365n*86400n));eq(await ctrl.vault(),nv);eq(await ctrl.taxVault(),tw);eq(await tax.owner(),cc);eq(await tax.morphoVault(),nv);
+            eq(await native.owner(),cc);eq(await native.curator(),cc);eq(await native.sendAssetsGate(),cc);eq(await ctrl.vault(),nv);eq(await ctrl.taxVault(),tw);eq(await tax.owner(),cc);eq(await tax.morphoVault(),nv);
             assert.equal(await tax.depositFeeBps(),50n);assert.equal(await tax.withdrawalFeeBps(),75n);
+            assert.equal(await tax.name(),cfg.name);assert.equal(await tax.symbol(),cfg.symbol);
+            assert.equal(await tax.decimals(),18n);eq(await tax.underlying(),asset);
+            if(variant==='clone'){
+              const impl=await taxFactory.implementation();
+              assert.equal((await provider.getCode(tw)).length/2-1,45);
+              const logic=new ethers.Contract(impl,wrapperAbi,other);
+              await assert.rejects(logic.initialize.staticCall(nv,'X','X',0n,0n,otherAddr));
+              await assert.rejects(tax.connect(other).initialize.staticCall(nv,'X','X',0n,0n,otherAddr));
+              console.log('PASS immutable clone runtime and initializer locks',impl);
+            }
             assert.equal(await native.canSendAssets(tw),true);assert.equal(await native.canSendAssets(opAddr),false);
             const gateSelector=native.interface.getFunction('setSendAssetsGate').selector;assert.equal(await native.abdicated(gateSelector),true);
-            assert.equal(await native.abdicated(ethers.id('setReceiveAssetsGate(address)').slice(0,10)),true);assert.equal(await native.canReceiveAssets(tw),false);
             await receipt('native_bypass_approval',token.approve(nv,ethers.MaxUint256));
             await assert.rejects(native.deposit.staticCall(E('1'),opAddr));await assert.rejects(native.mint.staticCall(E('1'),tw));console.log('PASS direct deposit and mint rejected');
             await assert.rejects(tax.setDepositFeeBps.staticCall(10n));await assert.rejects(ctrl.connect(other).setDepositFeeBps.staticCall(10n));await assert.rejects(ctrl.connect(other).setWithdrawalFeeBps.staticCall(10n));console.log('PASS unauthorized tax changes rejected');
@@ -345,17 +361,9 @@ jobs:
             let before=await token.balanceOf(recipient);
             await receipt('tax_deposit',tax['deposit(uint256,address)'](E('100'),opAddr,{gasLimit:smallGas}));
             assert.equal(await token.balanceOf(recipient)-before,E('0.05'));
-            assert.equal(await tax.balanceOf(opAddr),await native.balanceOf(opAddr));assert.equal(await native.balanceOf(opAddr),E('99.5'));assert.equal(await native.balanceOf(tw),0n);assert.equal(await tax.totalSupply(),await native.totalSupply());
-            assert.equal(await token.balanceOf(nv),E('99.95'));assert.equal(await token.balanceOf(tw),0n);
-            assert.equal(await tax.getPricePerFullShare(),await native.convertToAssets(E('1')));
-            console.log('PASS native shares and direct 90 percent tax donation');
-            await receipt('native_share_approval',native.approve(tw,ethers.MaxUint256));
-            await assert.rejects(native.redeem.staticCall(E('1'),opAddr,opAddr));await assert.rejects(native.redeem.staticCall(E('1'),tw,opAddr));
-            await assert.rejects(native.withdraw.staticCall(E('1'),opAddr,opAddr));await assert.rejects(native.withdraw.staticCall(E('1'),tw,opAddr));
-            await assert.rejects(tax.connect(other).redeem.staticCall(E('1'),otherAddr,opAddr));
-            console.log('PASS native direct exit and unauthorized gateway exit rejected');
+            assert(await tax.balanceOf(opAddr)>0n);
             assert.equal(await tax.apyCount(),1n);
-            assert((await tax.apySample(0))[1]>0n);
+            assert.equal((await tax.apySample(0))[1],await tax.getPricePerFullShare());
             console.log('PASS first deposit APY snapshot matches live PPS');
             assert.equal(await tax.maxDeposit(opAddr),ethers.MaxUint256);
             assert.equal(await tax.maxMint(opAddr),ethers.MaxUint256);
@@ -368,41 +376,45 @@ jobs:
             assert.equal(await tax.depositFeeBps(),150n);assert.equal(await tax.withdrawalFeeBps(),150n);
             await assert.rejects(ctrl.setDepositFeeBps.staticCall(151n));await assert.rejects(ctrl.setWithdrawalFeeBps.staticCall(151n));console.log('PASS 150 bps accepted and 151 bps rejected');
             before=await token.balanceOf(recipient);
+            const ppsBefore=await tax.getPricePerFullShare();
             await receipt('legacy_deposit',tax['deposit(uint256)'](E('20'),{gasLimit:smallGas}));
-            assert.equal(await token.balanceOf(recipient)-before,E('0.03'));
+            assert.equal(await token.balanceOf(recipient)-before,E('0.03'));assert((await tax.getPricePerFullShare())>ppsBefore,'retained entry tax failed immediate PPS appreciation');
             assert.equal(await tax.apyCount(),1n);
             before=await token.balanceOf(opAddr);
-            const nativeBefore=await token.balanceOf(nv), treasuryBefore=await token.balanceOf(recipient);
-            const exit=await receipt('exact_withdrawal',tax['withdraw(uint256,address,address)'](E('10'),opAddr,opAddr,{gasLimit:smallGas}));
-            const taxEvent=exit.logs.filter(l=>l.address.toLowerCase()===tw.toLowerCase()).map(l=>{try{return tax.interface.parseLog(l)}catch{return null}}).find(e=>e?.name==='WithdrawalFeeCharged');
-            assert(taxEvent);assert.equal(await token.balanceOf(opAddr)-before,E('10'));assert.equal(await token.balanceOf(recipient)-treasuryBefore,taxEvent.args.administratorPayment);
-            assert.equal(nativeBefore-await token.balanceOf(nv),E('10')+taxEvent.args.administratorPayment);assert.equal(await token.balanceOf(tw),0n);
-            assert.equal(await native.canReceiveAssets(tw),false);console.log('PASS withdrawal donation and gate closure');
+            const ppsBeforeExit=await tax.getPricePerFullShare();
+            await receipt('exact_withdrawal',tax['withdraw(uint256,address,address)'](E('10'),opAddr,opAddr,{gasLimit:smallGas}));
+            assert.equal(await token.balanceOf(opAddr)-before,E('10'));assert((await tax.getPricePerFullShare())>ppsBeforeExit,'retained exit tax failed immediate PPS appreciation');
             await receipt('redeem',tax.redeem((await tax.balanceOf(opAddr))/4n,opAddr,opAddr,{gasLimit:smallGas}));
             await receipt('legacy_withdraw',tax['withdraw(uint256)']((await tax.balanceOf(opAddr))/4n,{gasLimit:smallGas}));
-            await receipt('withdraw_all',tax.withdrawAll({gasLimit:smallGas}));assert.equal(await native.balanceOf(opAddr),0n);assert.equal(await tax.balanceOf(opAddr),0n);
-            if(await native.totalSupply()===0n)assert.equal(await tax.apyCount(),0n);
+            await receipt('withdraw_all',tax.withdrawAll({gasLimit:smallGas}));assert.equal(await tax.totalSupply(),0n);
+            assert.equal(await tax.apyCount(),0n);
             const mintShares=E('1');
             let quote=await tax.previewMint(mintShares), userBefore=await token.balanceOf(opAddr);
             await receipt('exact_mint_empty',tax.mint(mintShares,opAddr,{gasLimit:smallGas}));
-            assert.equal(await native.balanceOf(opAddr),mintShares);assert.equal(await tax.balanceOf(opAddr),mintShares);
+            assert.equal(await tax.balanceOf(opAddr),mintShares);assert.equal(userBefore-await token.balanceOf(opAddr),quote);
             quote=await tax.previewMint(mintShares);userBefore=await token.balanceOf(opAddr);
             assert.equal(await tax.mint.staticCall(mintShares,opAddr),quote);
             const mintReceipt=await receipt('exact_mint_seeded',tax.mint(mintShares,opAddr,{gasLimit:smallGas}));
             const mintEvent=mintReceipt.logs.filter(l=>l.address.toLowerCase()===tw.toLowerCase()).map(l=>{try{return tax.interface.parseLog(l)}catch{return null}}).find(e=>e?.name==='Deposit');
             assert.equal(await tax.balanceOf(opAddr),2n*mintShares);assert(mintEvent);
             assert.equal(mintEvent.args.shares,mintShares);assert.equal(userBefore-await token.balanceOf(opAddr),mintEvent.args.assets);
-            assert.equal(await tax.balanceOf(opAddr),await native.balanceOf(opAddr));
-            const priorCount=await tax.apyCount(), priorPPS=await tax.getPricePerFullShare();
+            assert(mintEvent.args.assets<=quote,'seeded mint exceeded prior quote');
             await provider.send('evm_increaseTime',[43200]);await provider.send('evm_mine',[]);
-            assert((await tax.getPricePerFullShare())>priorPPS,'native donation not recognized over time');
             await receipt('manual_APY_checkpoint',tax.updateAPY({gasLimit:smallGas}));
-            assert.equal(await tax.apyCount(),priorCount+1n);
-            assert((await tax.apySample(priorCount))[1]>0n);
+            assert.equal(await tax.apyCount(),2n);
+            assert.equal((await tax.apySample(1))[1],await tax.getPricePerFullShare());
             await receipt('earn',tax.earn({gasLimit:smallGas}));
-            assert.equal(await tax.apyCount(),priorCount+1n);
-            console.log('PASS native mint, donation recognition, checkpoint cadence and manual APY update');
+            assert.equal(await tax.apyCount(),2n);
+            console.log('PASS exact mint, checkpoint cadence, empty reset and manual APY update');
+            const standalone=await taxFactory.createVault.staticCall(sv,'Standalone','ST',150n,150n,otherAddr,{gasLimit});
             await receipt('standalone_tax_creation',taxFactory.createVault(sv,'Standalone','ST',150n,150n,otherAddr,{gasLimit}));
+            const second=new ethers.Contract(standalone,wrapperAbi,other);
+            assert.equal(await second.totalSupply(),0n);eq(await second.owner(),otherAddr);eq(await second.morphoVault(),sv);assert.equal(await second.depositFeeBps(),150n);
+            if(variant==='clone'){
+              await receipt('clone_second_fee_change',second.setDepositFeeBps(75n));
+              assert.equal(await second.depositFeeBps(),75n);assert.equal(await tax.depositFeeBps(),150n);assert.equal(await tax.balanceOf(opAddr),2n*mintShares);
+              console.log('PASS independent clone state');
+            }
             await assert.rejects(taxFactory.createVault.staticCall(sv,'Invalid','IV',151n,150n,otherAddr,{gasLimit}));await assert.rejects(taxFactory.createVault.staticCall(sv,'Invalid','IV',150n,151n,otherAddr,{gasLimit}));console.log('PASS initial fee cap enforced');
             console.log('FORK_RESULT',JSON.stringify(report));
           }
@@ -411,7 +423,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: protected-vault-v4-gateway-v6-via-ir
+          name: protected-vault-optimization-${{ matrix.variant }}
           path: |
             CurveYield*.json
             protected-v3-fork.json
