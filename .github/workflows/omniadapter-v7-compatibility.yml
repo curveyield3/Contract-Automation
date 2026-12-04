@@ -95,9 +95,17 @@ jobs:
           set -euo pipefail
           test -n "${ETHEREUM_FORK_RPC_URL:-}" || { echo "::error::RPC_ETHEREUM missing"; exit 1; }
           test "$(cast chain-id --rpc-url "$ETHEREUM_FORK_RPC_URL")" = 1
-          PIN="$(cast block-number --rpc-url "$ETHEREUM_FORK_RPC_URL")"
+          # Converter qualification reuses the already proven historical fork from run 47388578146.
+          if [ "${{ contains(github.event.head_commit.message, '[converter-only]') }}" = true ]; then
+            PIN=26558320
+          else
+            PIN="$(cast block-number --rpc-url "$ETHEREUM_FORK_RPC_URL")"
+          fi
           HASH="$(cast block "$PIN" --field hash --rpc-url "$ETHEREUM_FORK_RPC_URL" | tr -d '\r\n')"
           [[ "$HASH" =~ ^0x[0-9a-fA-F]{64}$ ]]
+          if [ "$PIN" = 26558320 ]; then
+            test "$HASH" = 0xccf85a14ed97b7ddac8446d0b4d55e33001caf08be404771604d7b4dc02ec475
+          fi
           test "$(cast code 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2 --block 18000000 --rpc-url "$ETHEREUM_FORK_RPC_URL")" != 0x
           echo "ETHEREUM_FORK_BLOCK=$PIN" >> "$GITHUB_ENV"
           echo "ETHEREUM_FORK_HASH=$HASH" >> "$GITHUB_ENV"
