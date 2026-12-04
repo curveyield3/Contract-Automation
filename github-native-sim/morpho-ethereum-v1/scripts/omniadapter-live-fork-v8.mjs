@@ -785,17 +785,26 @@ async function converterTrial(){
  const baseOwner=await base.owner();
  await provider.send("anvil_setBalance",[baseOwner,ethers.toBeHex(100n*WAD)]);
  await provider.send("anvil_impersonateAccount",[baseOwner]);
- const feeOwner=await provider.getSigner(baseOwner),feeRecipient=await (await provider.getSigner(1)).getAddress(),fee=10n**15n;
+ const feeOwner=await provider.getSigner(baseOwner),feeRecipient=ethers.getAddress(ethers.dataSlice(ethers.id("curveyield-converter-fee-recipient-v13"),12)),fee=10n**15n;
+ await provider.send("anvil_setBalance",[feeRecipient,"0x0"]);
  await tx("set base factory fee locally",base.connect(feeOwner).setCreationFee(fee),scope);
  await tx("set base factory recipient locally",base.connect(feeOwner).setFeeRecipient(feeRecipient),scope);
  await provider.send("anvil_stopImpersonatingAccount",[baseOwner]);
  await reject("incorrect creation fee",()=>extension.createConvertedAdapter.staticCall(va));
+ fail(await base.creationFee()===fee&&(await base.feeRecipient()).toLowerCase()===feeRecipient.toLowerCase(),"CONVERTER_FEE_POLICY_MISMATCH");
+ const balanceBefore=BigInt(await provider.send("eth_getBalance",[feeRecipient,"latest"]));
  const cr=await tx("create converter through extension",extension.createConvertedAdapter(va,{value:fee,gasLimit:15000000}),scope);
- const feeBefore=await provider.getBalance(feeRecipient,cr.blockNumber-1);
- const feeAfter=await provider.getBalance(feeRecipient,cr.blockNumber);
- const feeBlock=await provider.getBlock(cr.blockNumber);
- console.log("CONVERTER_FEE_BALANCES",String(feeBefore),String(feeAfter),String(fee),feeRecipient,feeBlock.miner);
- fail(feeAfter===feeBefore+fee,"CONVERTER_FEE_NOT_FORWARDED");
+ const feeBefore=BigInt(await provider.send("eth_getBalance",[feeRecipient,ethers.toQuantity(cr.blockNumber-1)]));
+ const feeAfter=BigInt(await provider.send("eth_getBalance",[feeRecipient,ethers.toQuantity(cr.blockNumber)]));
+ const latestBalance=BigInt(await provider.send("eth_getBalance",[feeRecipient,"latest"]));
+ const receipt=await provider.getTransactionReceipt(cr.hash);
+ const event=receipt.logs.filter(l=>l.address.toLowerCase()===extension.target.toLowerCase()).map(l=>{try{return extension.interface.parseLog(l)}catch{return null}}).find(l=>l?.name==="ConvertedAdapterCreated");
+ console.log("CONVERTER_FEE_BALANCES",String(balanceBefore),String(feeBefore),String(feeAfter),String(latestBalance),String(fee),feeRecipient,event?.args?.map(String));
+ if(latestBalance!==balanceBefore+fee||feeAfter!==feeBefore+fee){
+  try{console.log("CONVERTER_FEE_TRACE",JSON.stringify(await provider.send("debug_traceTransaction",[cr.hash,{tracer:"callTracer"}])))}catch(e){console.log("CONVERTER_FEE_TRACE_UNAVAILABLE",e.shortMessage??e.message)}
+ }
+ fail(event&&event.args[2]===fee&&event.args[3].toLowerCase()===feeRecipient.toLowerCase(),"CONVERTER_FEE_EVENT_MISMATCH");
+ fail(latestBalance===balanceBefore+fee&&feeAfter===feeBefore+fee,"CONVERTER_FEE_NOT_FORWARDED");
  const ad=await extension.convertedAdapterOf(va);
  const adapter=new ethers.Contract(ad,getArtifact("CurveYieldOmniAdapterConverterV1").abi,signer);
  fail((await adapter.asset()).toLowerCase()===WETH&&
