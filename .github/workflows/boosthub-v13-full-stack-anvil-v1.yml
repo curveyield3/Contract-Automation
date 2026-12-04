@@ -169,7 +169,7 @@ jobs:
             if(originalHash!==expected)throw Error('Unexpected production source '+file);
             let content=original;
             if(version==='28'){
-              for(const [a,b] of [['0x711bCE12269a3a496eFaABB8B9AD5A4485E08A24','0xA1D94F746dEfa1928926b84fB2596c06926C0405'],['block.chainid != 1','block.chainid != 1']]){
+              for(const [a,b] of [['0x711bCE12269a3a496eFaABB8B9AD5A4485E08A24','0xA1D94F746dEfa1928926b84fB2596c06926C0405'],['block.chainid != 252','block.chainid != 1']]){
                 if(content.split(a).length!==2)throw Error('Unexpected test substitution: '+a);
                 content=content.replace(a,b);
               }
