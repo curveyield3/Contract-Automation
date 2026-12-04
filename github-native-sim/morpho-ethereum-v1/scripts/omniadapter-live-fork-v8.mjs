@@ -10,6 +10,7 @@
  */
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { ethers } from "ethers";
+import { startAnvilEngine } from "../../../packages/runner/src/anvil-engine.mjs";
 const OUT=".omni-v8-build/live-fork-evidence-v8.json";
 // Additional user-approved target protocols: only existing harness, no new workflow.
 const EXTENDED_FIVE=[
@@ -19,7 +20,9 @@ const EXTENDED_FIVE=[
  {name:"CurveLend",market:"Curve LlamaLend V2 market 0 crvUSD",target:"0x2b5a321c3cb1f33e1abecd047c2649d0b4c47eba",asset:"0xf939e0a03fb07f59a73314e73794be0e57ac1b4e",holder:"0x4dece678ceceb27446b35c672dc7d61f30bad69e",units:18,mode:1},
  {name:"Pendle",market:"Pendle SY USD3 active mainnet",target:"0xeA3BC608F32847B97965C5e1648BDFCd4C2C40d0",asset:"0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",holder:"0x55fe002aeff02f77364de339a1292923a15844b8",units:6,mode:1}
 ];
-const RPC="http://127.0.0.1:8545"; // Hard boundary: all writes LOCAL ONLY.
+const engine=await startAnvilEngine({artifacts:{},workflow:{steps:[]},chainId:1,
+ forkUrl:process.env.ETHEREUM_FORK_RPC_URL,block:process.env.ETHEREUM_FORK_BLOCK,evmVersion:"cancun"});
+const RPC=engine.url; // Existing shared engine binds exclusively to localhost.
 const USDC="0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
 const WHALE="0x55fe002aeff02f77364de339a1292923a15844b8";
 const AAVE="0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2";
@@ -722,11 +725,12 @@ async function genuineLossTrial() {
 
 
 async function converterTrial(){
- const scope="converter-weth-usdc";
+ const scope="converter-weth-usdc-dai";
+ const DAI="0x6b175474e89094c44da98b954eedeac495271d0f";
  evidence.acceptance="converter factory + genuine two-way swaps + vault-native cap/NAV + multiple real markets + native redemption";
  const routerAddress="0xa4a533025fef8d3446e7cb8a434824e1ee865b00";
  const factoryAddress="0xa1d94f746defa1928926b84fb2596c06926c0405";
- const pool="0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640";
+ const pool="0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640",daiPool="0xc2e9f25be6257c210d7adf0d4cd6e3e881ba25f8";
  const router=new ethers.Contract(routerAddress,[
   "function owner() view returns(address)","function feeBps() view returns(uint16)",
   "function routeLength(address,address) view returns(uint256)",
@@ -749,13 +753,13 @@ async function converterTrial(){
  const vault=new ethers.Contract(va,V2.abi,signer);
  const base=await deploy("existing OmniAdapter factory",getArtifact("CurveYieldOmniAdapterDeployerV8"),[factoryAddress,WAD],scope);
  const extension=await deploy("converter factory extension",getArtifact("CurveYieldOmniAdapterConverterFactoryV1"),[await base.getAddress(),routerAddress],scope);
- await reject("unregistered vault rejected",()=>extension.createConvertedAdapter.staticCall(owner,USDC));
+ await reject("unregistered vault rejected",()=>extension.createConvertedAdapter.staticCall(owner));
  const routeOwner=await router.owner();
  await provider.send("anvil_setBalance",[routeOwner,ethers.toBeHex(100n*WAD)]);
  await provider.send("anvil_impersonateAccount",[routeOwner]);
  const routeSigner=await provider.getSigner(routeOwner);
- for(const [from,to] of [[WETH,USDC],[USDC,WETH]]){
-  const hop=[2,to,pool,HASH,abi.encode(["uint32"],[300]),[ZERO,"0x00000000","0x",false,0]];
+ for(const [from,to,routePool] of [[WETH,USDC,pool],[USDC,WETH,pool],[WETH,DAI,daiPool],[DAI,WETH,daiPool]]){
+  const hop=[2,to,routePool,HASH,abi.encode(["uint32"],[300]),[ZERO,"0x00000000","0x",false,0]];
   await tx("configure actual Uniswap V3 route on fork only "+from,router.connect(routeSigner).setRouteConfig(from,to,[hop],await router.feeBps(),150,{gasLimit:2000000}),scope);
   fail(await router.routeLength(from,to)>0n,"CONVERTER_ROUTE_MISSING");
  }
@@ -767,16 +771,15 @@ async function converterTrial(){
  await tx("set base factory fee locally",base.connect(feeOwner).setCreationFee(fee),scope);
  await tx("set base factory recipient locally",base.connect(feeOwner).setFeeRecipient(feeRecipient),scope);
  await provider.send("anvil_stopImpersonatingAccount",[baseOwner]);
- await reject("incorrect creation fee",()=>extension.createConvertedAdapter.staticCall(va,USDC));
- await reject("same asset rejected",()=>extension.createConvertedAdapter.staticCall(va,WETH,{value:fee}));
+ await reject("incorrect creation fee",()=>extension.createConvertedAdapter.staticCall(va));
  const feeBefore=await provider.getBalance(feeRecipient);
- await tx("create converter through extension",extension.createConvertedAdapter(va,USDC,{value:fee,gasLimit:15000000}),scope);
+ await tx("create converter through extension",extension.createConvertedAdapter(va,{value:fee,gasLimit:15000000}),scope);
  fail(await provider.getBalance(feeRecipient)===feeBefore+fee,"CONVERTER_FEE_NOT_FORWARDED");
- const ad=await extension.convertedAdapterOf(va,USDC);
+ const ad=await extension.convertedAdapterOf(va);
  const adapter=new ethers.Contract(ad,getArtifact("CurveYieldOmniAdapterConverterV1").abi,signer);
- fail((await adapter.asset()).toLowerCase()===WETH&&(await adapter.marketAsset()).toLowerCase()===USDC&&
+ fail((await adapter.asset()).toLowerCase()===WETH&&
       (await adapter.parentVault()).toLowerCase()===va.toLowerCase()&&(await adapter.swapper()).toLowerCase()===routerAddress,"CONVERTER_BINDING");
- await reject("duplicate converter",()=>extension.createConvertedAdapter.staticCall(va,USDC,{value:fee}));
+ await reject("duplicate converter",()=>extension.createConvertedAdapter.staticCall(va,{value:fee}));
  await tx("set curator",vault.setCurator(owner),scope);
  for(const [method,args] of [["setIsAllocator",[owner,true]],["addAdapter",[ad]]]){
   await tx("submit "+method,vault.submit(vault.interface.encodeFunctionData(method,args)),scope);
@@ -787,7 +790,10 @@ async function converterTrial(){
  await tx("approve vault WETH",weth.approve(va,ethers.MaxUint256),scope);
  await tx("deposit WETH",vault.deposit(3n*WAD,owner,{gasLimit:9000000}),scope);
  const records=[];
- for(const t of [targets[0],targets[8]]){
+ const positions=[{...targets[0],id:ethers.zeroPadValue(USDC,32),token:USDC},
+  {...targets[0],name:"aave-v3-dai",id:ethers.zeroPadValue(DAI,32),token:DAI},
+  {...targets[0],name:"aave-v3-weth",token:WETH}, {...targets[8],token:USDC}];
+ for(const t of positions){
   const key=await adapter.keyOf(t.mode,t.target,t.id,t.aux),idData=await adapter.idData(t.mode,t.target,t.id,t.aux);
   fail(ethers.keccak256(idData)===key,"CONVERTER_CAP_ID");
   for(const [method,args] of [["increaseAbsoluteCap",[idData,10n*WAD]],["increaseRelativeCap",[idData,WAD]]]){
@@ -796,6 +802,7 @@ async function converterTrial(){
   }
   await reject("unauthorized callback "+t.name,()=>adapter.allocate.staticCall(data(t),WAD, "0x00000000",owner));
   const ar=await tx("allocate converted WETH "+t.name,vault.allocate(ad,data(t),WAD/2n,{gasLimit:9000000}),scope);
+  const m=await adapter.markets(key);fail(m.token.toLowerCase()===t.token,"CONVERTER_POSITION_TOKEN");
   const b={blockTag:ar.blockNumber},value=await adapter.positionAssets(t.mode,t.target,t.id,t.aux,b);
   fail(value>WAD/4n&&value<WAD&&value===await vault.allocation(key,b),"CONVERTER_NATIVE_CAP");
   const idle=await weth.balanceOf(va),wanted=WAD/10n;
@@ -803,11 +810,12 @@ async function converterTrial(){
   const after=await adapter.positionAssets(t.mode,t.target,t.id,t.aux,{blockTag:dr.blockNumber});
   fail(await weth.balanceOf(va)===idle+wanted,"CONVERTER_NATIVE_DELIVERY");
   fail(after<value&&after===await vault.allocation(key,{blockTag:dr.blockNumber}),"CONVERTER_DEALLOCATION_CAP");
-  records.push({market:t.name,initialNativeValue:value,remainingNativeValue:after,withdrawnNative:wanted});
+  records.push({market:t.name,token:t.token,initialNativeValue:value,remainingNativeValue:after,withdrawnNative:wanted});
  }
- fail(await adapter.marketCount()===2n,"CONVERTER_MULTI_MARKET_COUNT");
+ fail(await adapter.marketCount()===BigInt(positions.length),"CONVERTER_MULTI_MARKET_COUNT");
  const real=await adapter.realAssets();
- fail(real===await adapter.positionAssets(targets[0].mode,targets[0].target,targets[0].id,targets[0].aux)+await adapter.positionAssets(targets[8].mode,targets[8].target,targets[8].id,targets[8].aux),"CONVERTER_SUM_NAV");
+ const values=await Promise.all(positions.map(t=>adapter.positionAssets(t.mode,t.target,t.id,t.aux)));
+ fail(real===values.reduce((x,y)=>x+y,0n),"CONVERTER_SUM_NAV");
  const before=await weth.balanceOf(owner);
  await tx("withdraw user WETH",vault.withdraw(WAD/5n,owner,owner,{gasLimit:9000000}),scope);
  fail(await weth.balanceOf(owner)===before+WAD/5n,"CONVERTER_USER_PAYOUT");
@@ -906,7 +914,7 @@ const stageWatchdog=setTimeout(()=>{
   evidence.errors.push("FOUR_MINUTE_DIAGNOSTIC_TIMEOUT");save();
   console.error("LIVE_FORK_DIAGNOSTIC_TIMEOUT");process.exit(124);
 },Number(process.env.OMNI_V8_FULL_QUALIFICATION==="1"?1500000:240000));
-main().then(()=>clearTimeout(stageWatchdog)).catch(e=>{
+try { await main(); } catch(e) {
  evidence.errors.push(String(e.stack||e));save();console.error("LIVE_FORK_FATAL",e);
- clearTimeout(stageWatchdog);process.exit(1);
-});
+ process.exitCode=1;
+} finally { clearTimeout(stageWatchdog);await provider.destroy();await engine.close(); }

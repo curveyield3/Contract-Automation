@@ -24,7 +24,7 @@ jobs:
           set -euo pipefail
           mkdir -p .omni-v8-contracts .omni-v8-build
           git clone -q --depth 1 --branch omniadapter-converter-v1 https://github.com/curveyield3/Smart-Contracts.git .omni-v8-owned-repo
-          git -C .omni-v8-owned-repo checkout -q 60305f7dd73e1cc2ac7a045f3d3bf55f4219a796
+          git -C .omni-v8-owned-repo checkout -q 5f5e86e606f720c18c2b536ff344029d8c4b493b
           cp .omni-v8-owned-repo/OmniAdapter/contracts/CurveYieldOmniAdapterV8.sol .omni-v8-contracts/CurveYieldOmniAdapterV8.sol
           git clone -q --filter=blob:none --no-checkout https://github.com/morpho-org/vault-v2.git .omni-v8-upstream
           git -C .omni-v8-upstream checkout -q 05e440d68b03127b8c62e472f45c3785e5e4d944
@@ -85,37 +85,22 @@ jobs:
           node-version: '22'
       - name: Install existing pinned ethers.js dependencies
         if: ${{ !contains(github.event.head_commit.message, '[compile-only]') }}
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Freeze authenticated Ethereum archival block and start verified local Anvil fork
+        run: npm ci --no-audit --no-fund
+      - name: Pin existing Ethereum dRPC fork source
         if: ${{ !contains(github.event.head_commit.message, '[compile-only]') }}
-        id: local-fork
         shell: bash
         env:
-          ETHEREUM_ARCHIVE_RPC: ${{ secrets.RPC_ETHEREUM }}
+          ETHEREUM_FORK_RPC_URL: https://eth.drpc.org/
         run: |
           set -euo pipefail
-          test -n "${ETHEREUM_ARCHIVE_RPC:-}" || { echo "::error::RPC_ETHEREUM authenticated archival secret required"; exit 1; }
-          CHAIN_ID="$(cast chain-id --rpc-url "$ETHEREUM_ARCHIVE_RPC")"
-          test "$CHAIN_ID" = "1" || { echo "::error::Authenticated source is not Ethereum"; exit 1; }
-          PIN="$(cast block-number --rpc-url "$ETHEREUM_ARCHIVE_RPC")"
-          test "$PIN" -gt 20000000 || { echo "::error::Invalid archive block"; exit 1; }
-          HASH="$(cast block "$PIN" --field hash --rpc-url "$ETHEREUM_ARCHIVE_RPC" | tr -d '\r\n')"
-          [[ "$HASH" =~ ^0x[0-9a-fA-F]{64}$ ]] || { echo "::error::Missing pinned historical block hash"; exit 1; }
-          anvil --fork-url "$ETHEREUM_ARCHIVE_RPC" --fork-block-number "$PIN" --chain-id 1 --port 8545 --host 127.0.0.1 \
-              > .omni-v8-build/anvil-v8.log 2>&1 &
-          echo "$!" > .omni-v8-build/anvil.pid
-          for attempt in $(seq 1 80); do
-            if LOCAL_CHAIN="$(cast chain-id --rpc-url http://127.0.0.1:8545 2>/dev/null)"; then
-              if [ "$LOCAL_CHAIN" = 1 ]; then break; fi
-            fi
-            sleep 2
-          done
-          test "${LOCAL_CHAIN:-}" = "1" || { echo "::error::Local Anvil fork unavailable"; tail -60 .omni-v8-build/anvil-v8.log; exit 1; }
-          LOCAL_HASH="$(cast block "$PIN" --field hash --rpc-url http://127.0.0.1:8545 | tr -d '\r\n')"
-          test "${LOCAL_HASH,,}" = "${HASH,,}" || { echo "::error::Fork hash mismatches archival source"; exit 1; }
+          test "$(cast chain-id --rpc-url "$ETHEREUM_FORK_RPC_URL")" = 1
+          PIN="$(cast block-number --rpc-url "$ETHEREUM_FORK_RPC_URL")"
+          HASH="$(cast block "$PIN" --field hash --rpc-url "$ETHEREUM_FORK_RPC_URL" | tr -d '\r\n')"
+          [[ "$HASH" =~ ^0x[0-9a-fA-F]{64}$ ]]
+          test "$(cast code 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2 --block 18000000 --rpc-url "$ETHEREUM_FORK_RPC_URL")" != 0x
           echo "ETHEREUM_FORK_BLOCK=$PIN" >> "$GITHUB_ENV"
           echo "ETHEREUM_FORK_HASH=$HASH" >> "$GITHUB_ENV"
-          echo "LOCAL_FORK_SOURCE_BLOCK=$PIN HASH=$HASH, chainId=1 verified"
+          echo "ETHEREUM_FORK_RPC_URL=$ETHEREUM_FORK_RPC_URL" >> "$GITHUB_ENV"
       - name: Execute mined fork transactions with frequent accounting snapshots
         if: ${{ !contains(github.event.head_commit.message, '[compile-only]') }}
         env:
@@ -136,11 +121,5 @@ jobs:
             .omni-v8-build/compatibility-test.log
             .omni-v8-build/live-fork-run.log
             .omni-v8-build/live-fork-evidence-v8.json
-            .omni-v8-build/anvil-v8.log
           if-no-files-found: warn
 
-      - name: Stop isolated Anvil fork
-        if: always()
-        shell: bash
-        run: |
-          if test -f .omni-v8-build/anvil.pid; then kill "$(cat .omni-v8-build/anvil.pid)" || true; fi
