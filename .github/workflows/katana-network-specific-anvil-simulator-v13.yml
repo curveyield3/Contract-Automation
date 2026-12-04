@@ -216,7 +216,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: curveyield3/Smart-Contracts
-          ref: e3430e348b1f63ed5297f713f237afa29909740f
+          ref: 06d5ea5dc5379e00f705a6d23e8b0121a7ba0e22
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -231,11 +231,11 @@ jobs:
           const base='Markets/ProtectedVaultFactory/';
           const deps=process.env.RUNNER_TEMP;
           const variant='${{ matrix.variant }}', vaultVersion=9;
-          for(const [file,version,viaIR] of [['CurveYieldProtectedVaultFactory-v7.sol','28',true],['CurveYieldMorphoTaxVaultFactory_v'+vaultVersion+'.sol','30',true]]){
+          for(const [file,version,viaIR] of [['CurveYieldProtectedVaultFactory-v8.sol','28',true],['CurveYieldMorphoTaxVaultFactory_v'+vaultVersion+'.sol','30',true]]){
             const solc=require(deps+'/solc'+version+'/node_modules/solc');
             const original=fs.readFileSync(base+file,'utf8');
             const originalHash=crypto.createHash('sha256').update(original).digest('hex');
-            const expected=version==='28'?'5bb47396ee5285381e57de1dc8c1500d57a0a071':'7e12f71bbd5a4deaab23eeb01c4f421360340444';
+            const expected=version==='28'?'4e29b3b7e78acc30c57f4d1ce8f020be543f8e5e':'7e12f71bbd5a4deaab23eeb01c4f421360340444';
             if(require('child_process').execFileSync('git',['hash-object',base+file],{encoding:'utf8'}).trim()!==expected)throw Error('Unexpected production source '+file);
             let content=original;
             if(version==='28'){
@@ -292,7 +292,7 @@ jobs:
             TAX_CODE:JSON.parse(fs.readFileSync('CurveYieldMorphoTaxVaultFactoryV9.json')).evm.bytecode.object,
             PROTECTED_CODE:JSON.parse(fs.readFileSync('CurveYieldProtectedVaultFactory.production.json')).evm.bytecode.object,
             TAX_INPUT:fs.readFileSync('CurveYieldMorphoTaxVaultFactory_v9.sol.standard.json').toString('base64'),
-            PROTECTED_INPUT:fs.readFileSync('CurveYieldProtectedVaultFactory-v7.sol.production.standard.json').toString('base64')
+            PROTECTED_INPUT:fs.readFileSync('CurveYieldProtectedVaultFactory-v8.sol.production.standard.json').toString('base64')
           };
           for(const [key,value] of Object.entries(outputs)){
             console.log('DEPLOY_EXPORT_LENGTH_'+key+'='+value.length);
@@ -353,7 +353,7 @@ jobs:
             await receipt('fund_WETH',token.deposit({value:E('150')}));
             const taxFactory=await deploy('CurveYieldMorphoTaxVaultFactoryV'+vaultVersion,op,[recipient]);
             const protectedFactory=await deploy('CurveYieldProtectedVaultFactory',op,[recipient,E('0.1'),await taxFactory.getAddress()]);
-            const cfg={asset,controllerOwner:opAddr,curator:opAddr,allocator:opAddr,sentinel:otherAddr,performanceFeeRecipient:opAddr,managementFeeRecipient:opAddr,performanceFeeWad:0n,managementFeeAnnualWad:0n,name:'Fork vault',symbol:'FV',salt:ethers.id('fork-qualification-v3'),depositFeeBps:50n,withdrawalFeeBps:75n};
+            const cfg={asset,controllerOwner:opAddr,curator:opAddr,allocator:opAddr,sentinel:otherAddr,performanceFeeRecipient:opAddr,managementFeeRecipient:opAddr,performanceFeeWad:0n,managementFeeAnnualWad:0n,name:'Fork vault',symbol:'FV',salt:'0x435943524f53533101'+ethers.id('fork-qualification-v3').slice(20),depositFeeBps:50n,withdrawalFeeBps:75n};
             const args=[cfg.asset,cfg.controllerOwner,cfg.curator,cfg.allocator,cfg.sentinel,cfg.performanceFeeRecipient,cfg.managementFeeRecipient,cfg.performanceFeeWad,cfg.managementFeeAnnualWad,cfg.name,cfg.symbol,cfg.salt];
             const controllerAbi=art('CurveYieldProtectedVaultController').abi, wrapperAbi=art('CurveYieldMorphoTaxVaultV'+vaultVersion).abi;
             let [sv,sc]=await protectedFactory.createVault.staticCall(...args,{value:E('0.1'),gasLimit});
@@ -367,6 +367,10 @@ jobs:
             const create=await receipt('taxed_creation',protectedFactory.createTaxedVault(cfg,{value:E('0.1'),gasLimit}));
             const ev=create.logs.map(l=>{try{return protectedFactory.interface.parseLog(l)}catch{return null}}).find(x=>x?.name==='TaxedVaultCreated');assert(ev);eq(ev.args.vault,nv);eq(ev.args.controller,cc);eq(ev.args.taxVault,tw);
             const native=new ethers.Contract(nv,nativeAbi,op), ctrl=new ethers.Contract(cc,controllerAbi,op), tax=new ethers.Contract(tw,wrapperAbi,op);
+            const registry=new ethers.Contract('0xFcb8b57E56787bB29e130Fca67f3c5a1232975D1',['function vaultV2(address,address,bytes32) view returns(address)'],op);
+            eq(await registry.vaultV2(cc,asset,cfg.salt),nv);
+            eq(await registry.vaultV2(sc,asset,cfg.salt),sv);
+            console.log('PASS native creation owner and original cross-asset salt verified for both paths');
             eq(await native.owner(),cc);eq(await native.curator(),cc);eq(await native.sendAssetsGate(),tw);eq(await ctrl.vault(),nv);eq(await ctrl.taxVault(),tw);eq(await tax.owner(),cc);eq(await tax.morphoVault(),nv);
             assert.equal(await tax.depositFeeBps(),50n);assert.equal(await tax.withdrawalFeeBps(),75n);
             const impl=await protectedFactory.controllerImplementation();
@@ -520,6 +524,25 @@ jobs:
             await receipt('controller_propose_operator',ctrl.proposeOperator(otherAddr));await receipt('controller_accept_operator',ctrl.connect(other).acceptOperator());eq(await ctrl.operator(),otherAddr);eq(await stdCtrl.operator(),opAddr);
             await assert.rejects(ctrl.setDepositFeeBps.staticCall(10n));
             console.log('PASS controller fee accrual, custody settlement, governance delay, role isolation and multicall');
+            // Exercise the actual first-funding path on an additional taxed vault, using the UI's 100 raw share target.
+            const deadCfg={...cfg,salt:'0x435943524f53533100'+ethers.id('dead-deposit-v9').slice(20),depositFeeBps:150n,withdrawalFeeBps:150n};
+            const [dv,dc,dt]=await protectedFactory.createTaxedVault.staticCall(deadCfg,{value:E('0.1'),gasLimit});
+            await receipt('taxed_dead_vault_creation',protectedFactory.createTaxedVault(deadCfg,{value:E('0.1'),gasLimit}));
+            eq(await registry.vaultV2(dc,asset,deadCfg.salt),dv);
+            const deadVault=new ethers.Contract(dt,wrapperAbi,op), deadNative=new ethers.Contract(dv,nativeAbi,op), deadController=new ethers.Contract(dc,controllerAbi,op);
+            const dead='0x000000000000000000000000000000000000dEaD';
+            const deadQuote=await deadVault.previewMint(100n), controllerBefore=await token.balanceOf(dc), nativeBefore=await token.balanceOf(dv);
+            await receipt('dead_tax_approval',token.approve(dt,deadQuote));
+            await receipt('taxed_dead_mint',deadVault.mint(100n,dead,{gasLimit:smallGas}));
+            assert.equal(await deadVault.balanceOf(dead),100n);
+            assert.equal(await deadVault.totalSupply(),100n);
+            assert.equal(await token.balanceOf(dc),controllerBefore);
+            assert.equal(await token.balanceOf(dv)-nativeBefore,deadQuote);
+            assert((await deadNative.balanceOf(dt))>0n);
+            assert.equal(await deadNative.canSendAssets(dt),true);
+            assert.equal(await deadNative.canSendAssets(opAddr),false);
+            assert.equal(await deadNative.canSendAssets(dc),false);
+            console.log('PASS taxed first funding through wrapper only; native conversion commitment and controller balance unchanged');
             console.log('FORK_RESULT',JSON.stringify(report));
           }
           main().catch(e=>{console.error(e);process.exitCode=1});
