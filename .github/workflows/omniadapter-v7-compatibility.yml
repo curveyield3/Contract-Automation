@@ -86,13 +86,14 @@ jobs:
       - name: Install existing pinned ethers.js dependencies
         if: ${{ !contains(github.event.head_commit.message, '[compile-only]') }}
         run: npm ci --no-audit --no-fund
-      - name: Pin existing Ethereum dRPC fork source
+      - name: Pin existing authenticated Ethereum fork source
         if: ${{ !contains(github.event.head_commit.message, '[compile-only]') }}
         shell: bash
         env:
-          ETHEREUM_FORK_RPC_URL: https://eth.drpc.org/
+          ETHEREUM_FORK_RPC_URL: ${{ secrets.RPC_ETHEREUM }}
         run: |
           set -euo pipefail
+          test -n "${ETHEREUM_FORK_RPC_URL:-}" || { echo "::error::RPC_ETHEREUM missing"; exit 1; }
           test "$(cast chain-id --rpc-url "$ETHEREUM_FORK_RPC_URL")" = 1
           PIN="$(cast block-number --rpc-url "$ETHEREUM_FORK_RPC_URL")"
           HASH="$(cast block "$PIN" --field hash --rpc-url "$ETHEREUM_FORK_RPC_URL" | tr -d '\r\n')"

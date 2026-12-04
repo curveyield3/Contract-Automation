@@ -20,8 +20,26 @@ const EXTENDED_FIVE=[
  {name:"CurveLend",market:"Curve LlamaLend V2 market 0 crvUSD",target:"0x2b5a321c3cb1f33e1abecd047c2649d0b4c47eba",asset:"0xf939e0a03fb07f59a73314e73794be0e57ac1b4e",holder:"0x4dece678ceceb27446b35c672dc7d61f30bad69e",units:18,mode:1},
  {name:"Pendle",market:"Pendle SY USD3 active mainnet",target:"0xeA3BC608F32847B97965C5e1648BDFCd4C2C40d0",asset:"0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",holder:"0x55fe002aeff02f77364de339a1292923a15844b8",units:6,mode:1}
 ];
+// Pace only upstream reads through the shared engine's existing fetch hook.
+const forkUrl=process.env.ETHEREUM_FORK_RPC_URL;
+let upstreamQueue=Promise.resolve();
+const pacedFetch=(url,options)=>{
+ if(url!==forkUrl)return fetch(url,options);
+ const job=upstreamQueue.then(async()=>{
+  let response=await fetch(url,options);
+  if(response.status===429){
+   await response.body?.cancel();
+   await new Promise(resolve=>setTimeout(resolve,1000));
+   response=await fetch(url,options);
+  }
+  await new Promise(resolve=>setTimeout(resolve,100));
+  return response;
+ });
+ upstreamQueue=job.then(()=>{},()=>{});
+ return job;
+};
 const engine=await startAnvilEngine({artifacts:{},workflow:{steps:[]},chainId:1,
- forkUrl:process.env.ETHEREUM_FORK_RPC_URL,block:process.env.ETHEREUM_FORK_BLOCK,evmVersion:"cancun"});
+ forkUrl,block:process.env.ETHEREUM_FORK_BLOCK,evmVersion:"cancun",fetchImpl:pacedFetch});
 const RPC=engine.url; // Existing shared engine binds exclusively to localhost.
 const USDC="0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
 const WHALE="0x55fe002aeff02f77364de339a1292923a15844b8";
