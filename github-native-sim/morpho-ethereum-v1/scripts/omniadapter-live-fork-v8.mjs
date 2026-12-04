@@ -768,13 +768,13 @@ async function converterTrial(){
  const getArtifact=name=>{const j=JSON.parse(readFileSync(".omni-v8-build/out/OmniAdapterConverter.sol/"+name+".json","utf8"));return {abi:j.abi,bytecode:j.bytecode.object};};
  const reject=async(label,fn)=>{let reverted=false;try{await fn();}catch(e){if(e.code!=="CALL_EXCEPTION")throw e;reverted=true;}fail(reverted,label);console.log("CONVERTER_REJECTION_PASS",label);};
  const weth=new ethers.Contract(WETH,[...ERC20.fragments,"function deposit() payable"],signer);
- const salt=ethers.id("omni-converter-v1-local");
+ const salt="0x435943524f53533101"+ethers.id("omni-converter-v15-local").slice(20);
  await tx("create real official WETH vault",nativeFactory.createVaultV2(owner,WETH,salt,{gasLimit:15000000}),scope);
  const va=await nativeFactory.vaultV2(owner,WETH,salt);
  fail(await nativeFactory.isVaultV2(va),"CONVERTER_FACTORY_UNREGISTERED_VAULT");
  const vault=new ethers.Contract(va,V2.abi,signer);
  const factory=await deploy("OmniAdapterConverterFactory",getArtifact("OmniAdapterConverterFactory"),[factoryAddress,WAD,routerAddress],scope);
- await reject("unregistered vault rejected",()=>factory.createAdapter.staticCall(owner,true));
+ await reject("unregistered vault rejected",()=>factory.createAdapter.staticCall(owner,salt));
  const routeOwner=await router.owner();
  await provider.send("anvil_setBalance",[routeOwner,ethers.toBeHex(100n*WAD)]);
  await provider.send("anvil_impersonateAccount",[routeOwner]);
@@ -793,11 +793,12 @@ async function converterTrial(){
  await tx("set base factory fee locally",factory.connect(feeOwner).setCreationFee(fee),scope);
  await tx("set base factory recipient locally",factory.connect(feeOwner).setFeeRecipient(feeRecipient),scope);
  await provider.send("anvil_stopImpersonatingAccount",[baseOwner]);
- await reject("incorrect creation fee",()=>factory.createAdapter.staticCall(va,true));
- await reject("unauthorized immutable mode selection",async()=>factory.connect(await provider.getSigner(2)).createAdapter.staticCall(va,false,{value:fee}));
+ await reject("incorrect creation fee",()=>factory.createAdapter.staticCall(va,salt));
+ await reject("altered creation salt cannot disable an enabled vault",()=>factory.createAdapter.staticCall(va,"0x435943524f53533100"+salt.slice(20),{value:fee}));
+ await reject("uncommitted salt cannot select a mode",()=>factory.createAdapter.staticCall(va,ethers.id("uncommitted"),{value:fee}));
  fail(await factory.creationFee()===fee&&(await factory.feeRecipient()).toLowerCase()===feeRecipient.toLowerCase(),"CONVERTER_FEE_POLICY_MISMATCH");
  const balanceBefore=BigInt(await provider.send("eth_getBalance",[feeRecipient,"latest"]));
- const cr=await tx("create converter through factory",factory.createAdapter(va,true,{value:fee,gasLimit:15000000}),scope);
+ const cr=await tx("create converter through factory",factory.createAdapter(va,salt,{value:fee,gasLimit:15000000}),scope);
  const feeBefore=BigInt(await provider.send("eth_getBalance",[feeRecipient,ethers.toQuantity(cr.blockNumber-1)]));
  const feeAfter=BigInt(await provider.send("eth_getBalance",[feeRecipient,ethers.toQuantity(cr.blockNumber)]));
  const latestBalance=BigInt(await provider.send("eth_getBalance",[feeRecipient,"latest"]));
@@ -813,7 +814,7 @@ async function converterTrial(){
  const adapter=new ethers.Contract(ad,getArtifact("OmniAdapterConverter").abi,signer);
  fail((await adapter.asset()).toLowerCase()===WETH&&
       (await adapter.parentVault()).toLowerCase()===va.toLowerCase()&&(await adapter.swapper()).toLowerCase()===routerAddress,"CONVERTER_BINDING");
- await reject("duplicate converter",()=>factory.createAdapter.staticCall(va,true,{value:fee}));
+ await reject("duplicate converter",()=>factory.createAdapter.staticCall(va,salt,{value:fee}));
  await tx("set curator",vault.setCurator(owner),scope);
  for(const [method,args] of [["setIsAllocator",[owner,true]],["addAdapter",[ad]]]){
   await tx("submit "+method,vault.submit(vault.interface.encodeFunctionData(method,args)),scope);
@@ -853,13 +854,14 @@ async function converterTrial(){
  const before=await weth.balanceOf(owner);
  await tx("withdraw user WETH",vault.withdraw(WAD/5n,owner,owner,{gasLimit:9000000}),scope);
  fail(await weth.balanceOf(owner)===before+WAD/5n,"CONVERTER_USER_PAYOUT");
- const noSwapSalt=ethers.id("omni-converter-v15-disabled");
+ const noSwapSalt="0x435943524f53533100"+ethers.id("omni-converter-v15-disabled").slice(20);
  await tx("create native-only official vault",nativeFactory.createVaultV2(owner,WETH,noSwapSalt,{gasLimit:15000000}),scope);
  const nv=await nativeFactory.vaultV2(owner,WETH,noSwapSalt),nativeVault=new ethers.Contract(nv,V2.abi,signer);
- await tx("create immutable native-only converter",factory.createAdapter(nv,false,{value:fee,gasLimit:15000000}),scope);
+ await reject("altered creation salt cannot enable a disabled vault",()=>factory.createAdapter.staticCall(nv,"0x435943524f53533101"+noSwapSalt.slice(20),{value:fee}));
+ await tx("create immutable native-only converter",factory.createAdapter(nv,noSwapSalt,{value:fee,gasLimit:15000000}),scope);
  const na=await factory.adapterOf(nv),nativeAdapter=new ethers.Contract(na,getArtifact("OmniAdapterConverter").abi,signer);
  fail(await nativeAdapter.swapper()===ZERO,"NATIVE_MODE_NOT_DISABLED");
- await reject("cannot change selected mode",()=>factory.createAdapter.staticCall(nv,true,{value:fee}));
+ await reject("cannot change selected mode",()=>factory.createAdapter.staticCall(nv,noSwapSalt,{value:fee}));
  await tx("set native-only curator",nativeVault.setCurator(owner),scope);
  for(const [method,args] of [["setIsAllocator",[owner,true]],["setAdapterRegistry",[await factory.getAddress()]],["abdicate",[nativeVault.interface.getFunction("setAdapterRegistry").selector]],["addAdapter",[na]]]){
   await tx("submit native-only "+method,nativeVault.submit(nativeVault.interface.encodeFunctionData(method,args)),scope);
@@ -897,7 +899,7 @@ async function fraxtalFactoryTrial(){
  const factoryAddress="0x711bce12269a3a496efaabb8b9ad5a4485e08a24",routerAddress="0xb682c1af03d79803eb8f6dd9c88e620bdb2d8a53",underlying="0xfc00000000000000000000000000000000000001";
  for(const addr of [factoryAddress,routerAddress,underlying])fail((await provider.getCode(addr)).length>2,"MISSING_FRAXTAL_CODE "+addr);
  const nativeFactory=new ethers.Contract(factoryAddress,["function createVaultV2(address,address,bytes32) returns(address)","function vaultV2(address,address,bytes32) view returns(address)","function isVaultV2(address) view returns(bool)"],signer);
- const salt=ethers.id("omni-adapter-converter-v14-fraxtal");
+ const salt="0x435943524f53533101"+ethers.id("omni-adapter-converter-v15-fraxtal").slice(20);
  await tx("create official frxUSD vault",nativeFactory.createVaultV2(owner,underlying,salt,{gasLimit:15000000}),scope);
  const va=await nativeFactory.vaultV2(owner,underlying,salt);
  fail(await nativeFactory.isVaultV2(va),"FRAXTAL_VAULT_REGISTRY");
@@ -905,12 +907,12 @@ async function fraxtalFactoryTrial(){
  const factory=await deploy("OmniAdapterConverterFactory",getArtifact("OmniAdapterConverterFactory"),[factoryAddress,WAD,routerAddress],scope);
  fail((await factory.vaultFactory()).toLowerCase()===factoryAddress&&(await factory.swapper()).toLowerCase()===routerAddress&&await factory.maximumCreationFee()===WAD&&await factory.creationFee()===0n,"FRAXTAL_FACTORY_CONFIG");
  const reject=async(label,fn)=>{let reverted=false;try{await fn();}catch(e){if(e.code!=="CALL_EXCEPTION")throw e;reverted=true;}fail(reverted,label);};
- await reject("unregistered vault",()=>factory.createAdapter.staticCall(owner,true));
- await reject("incorrect fee",()=>factory.createAdapter.staticCall(va,true,{value:1n}));
- await tx("create converter",factory.createAdapter(va,true,{gasLimit:15000000}),scope);
+ await reject("unregistered vault",()=>factory.createAdapter.staticCall(owner,salt));
+ await reject("incorrect fee",()=>factory.createAdapter.staticCall(va,salt,{value:1n}));
+ await tx("create converter",factory.createAdapter(va,salt,{gasLimit:15000000}),scope);
  const ad=await factory.adapterOf(va),adapter=new ethers.Contract(ad,getArtifact("OmniAdapterConverter").abi,signer);
  fail((await adapter.parentVault()).toLowerCase()===va.toLowerCase()&&(await adapter.asset()).toLowerCase()===underlying&&(await adapter.swapper()).toLowerCase()===routerAddress&&await adapter.realAssets()===0n&&await adapter.marketCount()===0n,"FRAXTAL_ADAPTER_BINDING");
- await reject("duplicate converter",()=>factory.createAdapter.staticCall(va,true));
+ await reject("duplicate converter",()=>factory.createAdapter.staticCall(va,salt));
  evidence.converter={status:"PROVEN_LOCAL_FRAXTAL_FACTORY",factory:await factory.getAddress(),adapter:ad,vault:va,router:routerAddress,receipts:evidence.receipts.length};
  save();console.log("FRAXTAL_FACTORY_PASS",JSON.stringify(x(evidence.converter)));
 }
