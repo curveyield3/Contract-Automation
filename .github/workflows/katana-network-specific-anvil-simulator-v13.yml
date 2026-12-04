@@ -211,7 +211,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: curveyield3/Smart-Contracts
-          ref: e8845d1072f7f969efe38cf283a3c3dbe79ec738
+          ref: e3c7eb58deef0d1c64aac2faa2db07753417d96f
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -229,7 +229,7 @@ jobs:
             const solc=require(deps+'/solc'+version+'/node_modules/solc');
             const original=fs.readFileSync(base+file,'utf8');
             const originalHash=crypto.createHash('sha256').update(original).digest('hex');
-            const expected=version==='28'?'81a7a0d44141a9385ccdb3f40c812d20165a920a9191772c8b67b96350c7fb64':'bd77b8702f1afbec35413d34744b7b71ae8e48f831cad86ad1164b2d1fed8e21';
+            const expected=version==='28'?'81a7a0d44141a9385ccdb3f40c812d20165a920a9191772c8b67b96350c7fb64':'cb602a07574bc9a739179a4edf704d6f2704dbe4a4ce6463082422fccb431187';
             if(originalHash!==expected)throw Error('Unexpected production source '+file);
             let content=original;
             if(version==='28'){
@@ -338,6 +338,12 @@ jobs:
             await receipt('tax_deposit',tax['deposit(uint256,address)'](E('100'),opAddr,{gasLimit:smallGas}));
             assert.equal(await token.balanceOf(recipient)-before,E('0.05'));
             assert(await tax.balanceOf(opAddr)>0n);
+            assert.equal(await tax.maxDeposit(opAddr),ethers.MaxUint256);
+            assert.equal(await tax.maxMint(opAddr),ethers.MaxUint256);
+            assert.equal(await tax.maxDeposit(ethers.ZeroAddress),0n);
+            assert.equal(await tax.maxWithdraw(opAddr),await tax.totalAssets());
+            assert.equal(await tax.maxRedeem(opAddr),await tax.balanceOf(opAddr));
+            console.log('PASS advertised unlimited entry and vault TVL exit ceiling');
             await receipt('configure_deposit',ctrl.setDepositFeeBps(150n));
             await receipt('configure_withdraw',ctrl.setWithdrawalFeeBps(150n));
             assert.equal(await tax.depositFeeBps(),150n);assert.equal(await tax.withdrawalFeeBps(),150n);
