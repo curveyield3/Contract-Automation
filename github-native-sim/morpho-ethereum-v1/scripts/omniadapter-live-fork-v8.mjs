@@ -720,6 +720,101 @@ async function genuineLossTrial() {
  return rec;
 }
 
+
+async function converterTrial(){
+ const scope="converter-weth-usdc";
+ evidence.acceptance="converter factory + genuine two-way swaps + vault-native cap/NAV + multiple real markets + native redemption";
+ const routerAddress="0xa4a533025fef8d3446e7cb8a434824e1ee865b00";
+ const factoryAddress="0xa1d94f746defa1928926b84fb2596c06926c0405";
+ const pool="0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640";
+ const router=new ethers.Contract(routerAddress,[
+  "function owner() view returns(address)","function feeBps() view returns(uint16)",
+  "function routeLength(address,address) view returns(uint256)",
+  "function getAmountOut(address,address,uint256) view returns(uint256)",
+  "function guardedMinOut(address,address,uint256) view returns(uint256)",
+  "function setRouteConfig(address,address,(uint16,address,address,bytes32,bytes,(address,bytes4,bytes,bool,uint8))[],uint16,uint16)"
+ ],signer);
+ const nativeFactory=new ethers.Contract(factoryAddress,[
+  "function createVaultV2(address,address,bytes32) returns(address)",
+  "function vaultV2(address,address,bytes32) view returns(address)",
+  "function isVaultV2(address) view returns(bool)"
+ ],signer);
+ const getArtifact=name=>{const j=JSON.parse(readFileSync(".omni-v8-build/out/CurveYieldOmniAdapterV8.sol/"+name+".json","utf8"));return {abi:j.abi,bytecode:j.bytecode.object};};
+ const reject=async(label,fn)=>{let reverted=false;try{await fn();}catch(e){if(e.code!=="CALL_EXCEPTION")throw e;reverted=true;}fail(reverted,label);console.log("CONVERTER_REJECTION_PASS",label);};
+ const weth=new ethers.Contract(WETH,[...ERC20.fragments,"function deposit() payable"],signer);
+ const salt=ethers.id("omni-converter-v1-local");
+ await tx("create real official WETH vault",nativeFactory.createVaultV2(owner,WETH,salt,{gasLimit:15000000}),scope);
+ const va=await nativeFactory.vaultV2(owner,WETH,salt);
+ fail(await nativeFactory.isVaultV2(va),"CONVERTER_FACTORY_UNREGISTERED_VAULT");
+ const vault=new ethers.Contract(va,V2.abi,signer);
+ const base=await deploy("existing OmniAdapter factory",getArtifact("CurveYieldOmniAdapterDeployerV8"),[factoryAddress,WAD],scope);
+ const extension=await deploy("converter factory extension",getArtifact("CurveYieldOmniAdapterConverterFactoryV1"),[await base.getAddress(),routerAddress],scope);
+ await reject("unregistered vault rejected",()=>extension.createConvertedAdapter.staticCall(owner,USDC));
+ const routeOwner=await router.owner();
+ await provider.send("anvil_setBalance",[routeOwner,ethers.toBeHex(100n*WAD)]);
+ await provider.send("anvil_impersonateAccount",[routeOwner]);
+ const routeSigner=await provider.getSigner(routeOwner);
+ for(const [from,to] of [[WETH,USDC],[USDC,WETH]]){
+  const hop=[2,to,pool,HASH,abi.encode(["uint32"],[300]),[ZERO,"0x00000000","0x",false,0]];
+  await tx("configure actual Uniswap V3 route on fork only "+from,router.connect(routeSigner).setRouteConfig(from,to,[hop],await router.feeBps(),150,{gasLimit:2000000}),scope);
+  fail(await router.routeLength(from,to)>0n,"CONVERTER_ROUTE_MISSING");
+ }
+ await provider.send("anvil_stopImpersonatingAccount",[routeOwner]);
+ const baseOwner=await base.owner();
+ await provider.send("anvil_setBalance",[baseOwner,ethers.toBeHex(100n*WAD)]);
+ await provider.send("anvil_impersonateAccount",[baseOwner]);
+ const feeOwner=await provider.getSigner(baseOwner),feeRecipient=await (await provider.getSigner(1)).getAddress(),fee=10n**15n;
+ await tx("set base factory fee locally",base.connect(feeOwner).setCreationFee(fee),scope);
+ await tx("set base factory recipient locally",base.connect(feeOwner).setFeeRecipient(feeRecipient),scope);
+ await provider.send("anvil_stopImpersonatingAccount",[baseOwner]);
+ await reject("incorrect creation fee",()=>extension.createConvertedAdapter.staticCall(va,USDC));
+ await reject("same asset rejected",()=>extension.createConvertedAdapter.staticCall(va,WETH,{value:fee}));
+ const feeBefore=await provider.getBalance(feeRecipient);
+ await tx("create converter through extension",extension.createConvertedAdapter(va,USDC,{value:fee,gasLimit:15000000}),scope);
+ fail(await provider.getBalance(feeRecipient)===feeBefore+fee,"CONVERTER_FEE_NOT_FORWARDED");
+ const ad=await extension.convertedAdapterOf(va,USDC);
+ const adapter=new ethers.Contract(ad,getArtifact("CurveYieldOmniAdapterConverterV1").abi,signer);
+ fail((await adapter.asset()).toLowerCase()===WETH&&(await adapter.marketAsset()).toLowerCase()===USDC&&
+      (await adapter.parentVault()).toLowerCase()===va.toLowerCase()&&(await adapter.swapper()).toLowerCase()===routerAddress,"CONVERTER_BINDING");
+ await reject("duplicate converter",()=>extension.createConvertedAdapter.staticCall(va,USDC,{value:fee}));
+ await tx("set curator",vault.setCurator(owner),scope);
+ for(const [method,args] of [["setIsAllocator",[owner,true]],["addAdapter",[ad]]]){
+  await tx("submit "+method,vault.submit(vault.interface.encodeFunctionData(method,args)),scope);
+  await tx("execute "+method,vault[method](...args),scope);
+ }
+ await tx("set maximum rate",vault.setMaxRate(MAX_RATE),scope);
+ await tx("wrap actual ETH",weth.deposit({value:3n*WAD}),scope);
+ await tx("approve vault WETH",weth.approve(va,ethers.MaxUint256),scope);
+ await tx("deposit WETH",vault.deposit(3n*WAD,owner,{gasLimit:9000000}),scope);
+ const records=[];
+ for(const t of [targets[0],targets[8]]){
+  const key=await adapter.keyOf(t.mode,t.target,t.id,t.aux),idData=await adapter.idData(t.mode,t.target,t.id,t.aux);
+  fail(ethers.keccak256(idData)===key,"CONVERTER_CAP_ID");
+  for(const [method,args] of [["increaseAbsoluteCap",[idData,10n*WAD]],["increaseRelativeCap",[idData,WAD]]]){
+   await tx("submit "+method+" "+t.name,vault.submit(vault.interface.encodeFunctionData(method,args)),scope);
+   await tx("execute "+method+" "+t.name,vault[method](...args),scope);
+  }
+  await reject("unauthorized callback "+t.name,()=>adapter.allocate.staticCall(data(t),WAD, "0x00000000",owner));
+  const ar=await tx("allocate converted WETH "+t.name,vault.allocate(ad,data(t),WAD/2n,{gasLimit:9000000}),scope);
+  const b={blockTag:ar.blockNumber},value=await adapter.positionAssets(t.mode,t.target,t.id,t.aux,b);
+  fail(value>WAD/4n&&value<WAD&&value===await vault.allocation(key,b),"CONVERTER_NATIVE_CAP");
+  const idle=await weth.balanceOf(va),wanted=WAD/10n;
+  const dr=await tx("deallocate through real reverse swap "+t.name,vault.deallocate(ad,data(t),wanted,{gasLimit:9000000}),scope);
+  const after=await adapter.positionAssets(t.mode,t.target,t.id,t.aux,{blockTag:dr.blockNumber});
+  fail(await weth.balanceOf(va)===idle+wanted,"CONVERTER_NATIVE_DELIVERY");
+  fail(after<value&&after===await vault.allocation(key,{blockTag:dr.blockNumber}),"CONVERTER_DEALLOCATION_CAP");
+  records.push({market:t.name,initialNativeValue:value,remainingNativeValue:after,withdrawnNative:wanted});
+ }
+ fail(await adapter.marketCount()===2n,"CONVERTER_MULTI_MARKET_COUNT");
+ const real=await adapter.realAssets();
+ fail(real===await adapter.positionAssets(targets[0].mode,targets[0].target,targets[0].id,targets[0].aux)+await adapter.positionAssets(targets[8].mode,targets[8].target,targets[8].id,targets[8].aux),"CONVERTER_SUM_NAV");
+ const before=await weth.balanceOf(owner);
+ await tx("withdraw user WETH",vault.withdraw(WAD/5n,owner,owner,{gasLimit:9000000}),scope);
+ fail(await weth.balanceOf(owner)===before+WAD/5n,"CONVERTER_USER_PAYOUT");
+ evidence.converter={status:"PROVEN_LOCAL_FORK",vault:va,adapter:ad,baseFactory:await base.getAddress(),extension:await extension.getAddress(),router:routerAddress,routeConfiguredLocally:true,fee,positions:records,realAssets:real,marketCount:await adapter.marketCount(),vaultAssets:await vault.totalAssets(),receipts:evidence.receipts.length};
+ save();console.log("CONVERTER_LOCAL_FORK_PASS",JSON.stringify(x(evidence.converter)));
+}
+
 async function main(){
  console.log("FORK_MAIN_START");
  const info=await bounded(provider.getNetwork(),15000,"getNetwork");fail(info.chainId===1n,"WRONG_NETWORK");
@@ -728,6 +823,11 @@ async function main(){
  console.log("FORK_PIN_LOOKUP_START",pin);
  const original=await bounded(provider.getBlock(pin),15000,"pinned-getBlock");fail(original&&original.hash.toLowerCase()===process.env.ETHEREUM_FORK_HASH?.toLowerCase(),"FORK_BLOCK_HASH_MISMATCH");
  console.log("FORK_PIN_MATCH",pin,original.hash);
+ if(process.env.OMNI_CONVERTER_ONLY==="1"){
+  evidence.forkVerified=true;evidence.runnerSha=process.env.GITHUB_SHA;
+  evidence.contractSourceSha=ethers.sha256(ethers.toUtf8Bytes(readFileSync(".omni-v8-contracts/CurveYieldOmniAdapterV8.sol","utf8")));
+  await converterTrial();return;
+ }
  for(const addr of [USDC,AAVE,SPARK,COMET,FLUID,YEARNV3,YEARNV2,EULER,MORPHOV1,MORPHOBLUE,BEEFY,AAVE4,DOLOMITE_ROUTER,DOLOMITE_MARGIN,...IPOR_ALTERNATIVES]){
   console.log("FORK_CODE_PREFLIGHT_BEGIN",addr);
   const code=await bounded(provider.getCode(addr),15000,"code:"+addr);fail(code.length>2,"MISSING_LIVE_CODE "+addr);

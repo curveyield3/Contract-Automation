@@ -74,7 +74,7 @@ jobs:
                   print('DEPLOYER_METADATA='+json.dumps(meta,separators=(',',':')))
           PY
       - name: Test all supported adapter modes against official Morpho Vault V2
-        if: ${{ !contains(github.event.head_commit.message, '[compile-only]') }}
+        if: ${{ !contains(github.event.head_commit.message, '[compile-only]') && !contains(github.event.head_commit.message, '[converter-only]') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -120,6 +120,7 @@ jobs:
         if: ${{ !contains(github.event.head_commit.message, '[compile-only]') }}
         env:
           OMNI_V8_FULL_QUALIFICATION: '1'
+          OMNI_CONVERTER_ONLY: ${{ contains(github.event.head_commit.message, '[converter-only]') && '1' || '0' }}
         shell: bash
         run: |
           set -o pipefail
