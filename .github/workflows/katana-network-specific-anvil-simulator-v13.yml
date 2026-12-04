@@ -303,35 +303,9 @@ jobs:
       - uses: foundry-rs/foundry-toolchain@v1
         with:
           version: stable
-      - name: Isolated Katana fork qualification
-        env:
-          KATANA_UPSTREAM: ${{ secrets.RPC_KATANA }}
+      - name: Materialize existing fork harness
         run: |
-          set -euo pipefail
-          : "${KATANA_UPSTREAM:?Missing configured RPC_KATANA archive endpoint}"
-          echo "::add-mask::$KATANA_UPSTREAM"
-          test "$(timeout 25s cast chain-id --rpc-url "$KATANA_UPSTREAM")" = 747474
-          PIN=49669938
-          [[ "$PIN" =~ ^[0-9]+$ ]] && [ "$PIN" -gt 0 ]
-          HASH="$(timeout 25s cast block "$PIN" --field hash --rpc-url "$KATANA_UPSTREAM" | tr -d '\r\n')"
-          test "$HASH" = 0xe0b81e483d22e661d295794930ff70bab4e0d5440cdc8614d5b0f5abeba21600
-          test "$(timeout 25s cast code 0xFcb8b57E56787bB29e130Fca67f3c5a1232975D1 --block "$PIN" --rpc-url "$KATANA_UPSTREAM")" != 0x
-          anvil --fork-url "$KATANA_UPSTREAM" --fork-block-number "$PIN" --chain-id 747474 --host 127.0.0.1 --port 8545 --silent > "$RUNNER_TEMP/protected-v3-anvil.raw.log" 2>&1 &
-          PID=$!
-          cleanup() { kill "$PID" 2>/dev/null || true; node -e 'const fs=require("fs");const p=process.env.RUNNER_TEMP+"/protected-v3-anvil.raw.log";if(fs.existsSync(p))fs.writeFileSync("protected-v3-anvil.log",fs.readFileSync(p,"utf8").split(process.env.KATANA_UPSTREAM).join("[redacted RPC]"))'; }
-          trap cleanup EXIT
-          ready=0
-          for i in $(seq 1 90); do
-            if [ "$(timeout 5s cast chain-id --rpc-url http://127.0.0.1:8545 2>/dev/null || true)" = 747474 ]; then ready=1; break; fi
-            if ! kill -0 "$PID" 2>/dev/null; then break; fi
-            sleep 2
-          done
-          if [ "$ready" != 1 ]; then echo "::error::Katana Anvil failed to initialize"; exit 1; fi
-          test "$(timeout 25s cast block "$PIN" --field hash --rpc-url http://127.0.0.1:8545 | tr -d '\r\n')" = "$HASH"
-          echo "Pinned Katana fork block $PIN, hash $HASH; all writes LOCAL to Anvil."
-          npm install --prefix "$RUNNER_TEMP/eth-deps" --no-save --no-package-lock --ignore-scripts ethers@6.15.0
-          export NODE_PATH="$RUNNER_TEMP/eth-deps/node_modules"
-          node <<'NODE'
+          cat > "$RUNNER_TEMP/protected-vault-fork.cjs" <<'NODE'
           const fs=require('fs'), assert=require('node:assert/strict'), {ethers}=require('ethers');
           const variant='${{ matrix.variant }}', vaultVersion=9;
           const provider=new ethers.JsonRpcProvider('http://127.0.0.1:8545');
@@ -547,6 +521,35 @@ jobs:
           }
           main().catch(e=>{console.error(e);process.exitCode=1});
           NODE
+      - name: Isolated Katana fork qualification
+        env:
+          KATANA_UPSTREAM: ${{ secrets.RPC_KATANA }}
+        run: |
+          set -euo pipefail
+          : "${KATANA_UPSTREAM:?Missing configured RPC_KATANA archive endpoint}"
+          echo "::add-mask::$KATANA_UPSTREAM"
+          test "$(timeout 25s cast chain-id --rpc-url "$KATANA_UPSTREAM")" = 747474
+          PIN=49669938
+          [[ "$PIN" =~ ^[0-9]+$ ]] && [ "$PIN" -gt 0 ]
+          HASH="$(timeout 25s cast block "$PIN" --field hash --rpc-url "$KATANA_UPSTREAM" | tr -d '\r\n')"
+          test "$HASH" = 0xe0b81e483d22e661d295794930ff70bab4e0d5440cdc8614d5b0f5abeba21600
+          test "$(timeout 25s cast code 0xFcb8b57E56787bB29e130Fca67f3c5a1232975D1 --block "$PIN" --rpc-url "$KATANA_UPSTREAM")" != 0x
+          anvil --fork-url "$KATANA_UPSTREAM" --fork-block-number "$PIN" --chain-id 747474 --host 127.0.0.1 --port 8545 --silent > "$RUNNER_TEMP/protected-v3-anvil.raw.log" 2>&1 &
+          PID=$!
+          cleanup() { kill "$PID" 2>/dev/null || true; node -e 'const fs=require("fs");const p=process.env.RUNNER_TEMP+"/protected-v3-anvil.raw.log";if(fs.existsSync(p))fs.writeFileSync("protected-v3-anvil.log",fs.readFileSync(p,"utf8").split(process.env.KATANA_UPSTREAM).join("[redacted RPC]"))'; }
+          trap cleanup EXIT
+          ready=0
+          for i in $(seq 1 90); do
+            if [ "$(timeout 5s cast chain-id --rpc-url http://127.0.0.1:8545 2>/dev/null || true)" = 747474 ]; then ready=1; break; fi
+            if ! kill -0 "$PID" 2>/dev/null; then break; fi
+            sleep 2
+          done
+          if [ "$ready" != 1 ]; then echo "::error::Katana Anvil failed to initialize"; exit 1; fi
+          test "$(timeout 25s cast block "$PIN" --field hash --rpc-url http://127.0.0.1:8545 | tr -d '\r\n')" = "$HASH"
+          echo "Pinned Katana fork block $PIN, hash $HASH; all writes LOCAL to Anvil."
+          npm install --prefix "$RUNNER_TEMP/eth-deps" --no-save --no-package-lock --ignore-scripts ethers@6.15.0
+          export NODE_PATH="$RUNNER_TEMP/eth-deps/node_modules"
+          node "$RUNNER_TEMP/protected-vault-fork.cjs"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
