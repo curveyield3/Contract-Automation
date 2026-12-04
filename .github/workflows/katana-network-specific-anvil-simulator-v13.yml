@@ -225,7 +225,7 @@ jobs:
           const fs=require('fs'), path=require('path'), crypto=require('crypto');
           const base='Markets/ProtectedVaultFactory/';
           const deps=process.env.RUNNER_TEMP;
-          for(const [file,version,viaIR] of [['CurveYieldProtectedVaultFactory-v3.sol','28',true],['CurveYieldMorphoTaxVaultFactory_v5.sol','30',false]]){
+          for(const [file,version,viaIR] of [['CurveYieldProtectedVaultFactory-v3.sol','28',true],['CurveYieldMorphoTaxVaultFactory_v5.sol','30',true]]){
             const solc=require(deps+'/solc'+version+'/node_modules/solc');
             const original=fs.readFileSync(base+file,'utf8');
             const originalHash=crypto.createHash('sha256').update(original).digest('hex');
