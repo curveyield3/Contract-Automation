@@ -434,6 +434,10 @@ jobs:
             await receipt('earn',tax.earn({gasLimit:smallGas}));
             assert.equal(await tax.apyCount(),2n);
             console.log('PASS exact mint, checkpoint cadence, empty reset and manual APY update');
+          NODE
+      - name: Append existing fee and first-funding checks
+        run: |
+          cat >> "$RUNNER_TEMP/protected-vault-fork.cjs" <<'NODE'
             const standalone=await taxFactory.createVault.staticCall(sv,'Standalone','ST',150n,150n,otherAddr,{gasLimit});
             await receipt('standalone_tax_creation',taxFactory.createVault(sv,'Standalone','ST',150n,150n,otherAddr,{gasLimit}));
             const second=new ethers.Contract(standalone,wrapperAbi,other);
