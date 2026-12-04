@@ -211,7 +211,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: curveyield3/Smart-Contracts
-          ref: e3c7eb58deef0d1c64aac2faa2db07753417d96f
+          ref: 9c4d85d29fd73553536bee54e8e105d1f667d75d
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -229,8 +229,8 @@ jobs:
             const solc=require(deps+'/solc'+version+'/node_modules/solc');
             const original=fs.readFileSync(base+file,'utf8');
             const originalHash=crypto.createHash('sha256').update(original).digest('hex');
-            const expected=version==='28'?'81a7a0d44141a9385ccdb3f40c812d20165a920a9191772c8b67b96350c7fb64':'cb602a07574bc9a739179a4edf704d6f2704dbe4a4ce6463082422fccb431187';
-            if(originalHash!==expected)throw Error('Unexpected production source '+file);
+            const expected=version==='28'?'81a7a0d44141a9385ccdb3f40c812d20165a920a9191772c8b67b96350c7fb64':null;
+            if(expected ? originalHash!==expected : require('child_process').execFileSync('git',['hash-object',base+file],{encoding:'utf8'}).trim()!=='830d7321d2e2162852a36dadb2409169b5765559')throw Error('Unexpected production source '+file);
             let content=original;
             if(version==='28'){
               for(const [a,b] of [['0x711bCE12269a3a496eFaABB8B9AD5A4485E08A24','0xFcb8b57E56787bB29e130Fca67f3c5a1232975D1'],['block.chainid != 252','block.chainid != 747474']]){
@@ -271,10 +271,10 @@ jobs:
           : "${KATANA_UPSTREAM:?Missing configured RPC_KATANA archive endpoint}"
           echo "::add-mask::$KATANA_UPSTREAM"
           test "$(timeout 25s cast chain-id --rpc-url "$KATANA_UPSTREAM")" = 747474
-          PIN="$(timeout 25s cast block-number --rpc-url "$KATANA_UPSTREAM")"
+          PIN=49669938
           [[ "$PIN" =~ ^[0-9]+$ ]] && [ "$PIN" -gt 0 ]
           HASH="$(timeout 25s cast block "$PIN" --field hash --rpc-url "$KATANA_UPSTREAM" | tr -d '\r\n')"
-          [[ "$HASH" =~ ^0x[0-9a-fA-F]{64}$ ]]
+          test "$HASH" = 0xe0b81e483d22e661d295794930ff70bab4e0d5440cdc8614d5b0f5abeba21600
           test "$(timeout 25s cast code 0xFcb8b57E56787bB29e130Fca67f3c5a1232975D1 --block "$PIN" --rpc-url "$KATANA_UPSTREAM")" != 0x
           anvil --fork-url "$KATANA_UPSTREAM" --fork-block-number "$PIN" --chain-id 747474 --host 127.0.0.1 --port 8545 --silent > "$RUNNER_TEMP/protected-v3-anvil.raw.log" 2>&1 &
           PID=$!
@@ -338,6 +338,9 @@ jobs:
             await receipt('tax_deposit',tax['deposit(uint256,address)'](E('100'),opAddr,{gasLimit:smallGas}));
             assert.equal(await token.balanceOf(recipient)-before,E('0.05'));
             assert(await tax.balanceOf(opAddr)>0n);
+            assert.equal(await tax.apyCount(),1n);
+            assert.equal((await tax.apySample(0))[1],await tax.getPricePerFullShare());
+            console.log('PASS first deposit APY snapshot matches live PPS');
             assert.equal(await tax.maxDeposit(opAddr),ethers.MaxUint256);
             assert.equal(await tax.maxMint(opAddr),ethers.MaxUint256);
             assert.equal(await tax.maxDeposit(ethers.ZeroAddress),0n);
@@ -351,12 +354,28 @@ jobs:
             before=await token.balanceOf(recipient);
             await receipt('legacy_deposit',tax['deposit(uint256)'](E('20'),{gasLimit:smallGas}));
             assert.equal(await token.balanceOf(recipient)-before,E('0.03'));
+            assert.equal(await tax.apyCount(),1n);
             before=await token.balanceOf(opAddr);
             await receipt('exact_withdrawal',tax['withdraw(uint256,address,address)'](E('10'),opAddr,opAddr,{gasLimit:smallGas}));
             assert.equal(await token.balanceOf(opAddr)-before,E('10'));
             await receipt('redeem',tax.redeem((await tax.balanceOf(opAddr))/4n,opAddr,opAddr,{gasLimit:smallGas}));
             await receipt('legacy_withdraw',tax['withdraw(uint256)']((await tax.balanceOf(opAddr))/4n,{gasLimit:smallGas}));
             await receipt('withdraw_all',tax.withdrawAll({gasLimit:smallGas}));assert.equal(await tax.totalSupply(),0n);
+            assert.equal(await tax.apyCount(),0n);
+            const mintShares=E('1');
+            let quote=await tax.previewMint(mintShares), userBefore=await token.balanceOf(opAddr);
+            await receipt('exact_mint_empty',tax.mint(mintShares,opAddr,{gasLimit:smallGas}));
+            assert.equal(await tax.balanceOf(opAddr),mintShares);assert.equal(userBefore-await token.balanceOf(opAddr),quote);
+            quote=await tax.previewMint(mintShares);userBefore=await token.balanceOf(opAddr);
+            await receipt('exact_mint_seeded',tax.mint(mintShares,opAddr,{gasLimit:smallGas}));
+            assert.equal(await tax.balanceOf(opAddr),2n*mintShares);assert.equal(userBefore-await token.balanceOf(opAddr),quote);
+            await provider.send('evm_increaseTime',[43200]);await provider.send('evm_mine',[]);
+            await receipt('manual_APY_checkpoint',tax.updateAPY({gasLimit:smallGas}));
+            assert.equal(await tax.apyCount(),2n);
+            assert.equal((await tax.apySample(1))[1],await tax.getPricePerFullShare());
+            await receipt('earn',tax.earn({gasLimit:smallGas}));
+            assert.equal(await tax.apyCount(),2n);
+            console.log('PASS exact mint, checkpoint cadence, empty reset and manual APY update');
             await receipt('standalone_tax_creation',taxFactory.createVault(sv,'Standalone','ST',150n,150n,otherAddr,{gasLimit}));
             await assert.rejects(taxFactory.createVault.staticCall(sv,'Invalid','IV',151n,150n,otherAddr,{gasLimit}));await assert.rejects(taxFactory.createVault.staticCall(sv,'Invalid','IV',150n,151n,otherAddr,{gasLimit}));console.log('PASS initial fee cap enforced');
             console.log('FORK_RESULT',JSON.stringify(report));
