@@ -2,7 +2,7 @@ name: BoostHub v13 Full Deployment Ethereum and Fraxtal Anvil v1
 
 on:
   push:
-    branches: [main]
+    branches: [main, morpho-tax-v3-v4-comparison]
     paths:
       - '.github/workflows/boosthub-v13-full-stack-anvil-v1.yml'
       - 'github-native-sim/boosthub-v13-full-stack-v1/**'
@@ -19,12 +19,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: boosthub-v13-full-deploy
+  group: boosthub-v13-full-deploy-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   full-deployment:
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.simulation_target != 'omni-router') || (github.event_name == 'push' && !contains(github.event.head_commit.message, '[omni-router-fork]')) }}
+    if: ${{ github.ref != 'refs/heads/morpho-tax-v3-v4-comparison' && ((github.event_name == 'workflow_dispatch' && inputs.simulation_target != 'omni-router') || (github.event_name == 'push' && !contains(github.event.head_commit.message, '[omni-router-fork]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -79,7 +79,7 @@ jobs:
           done
 
   omni-router-mainnet-fork:
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.simulation_target == 'omni-router') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[omni-router-fork]')) }}
+    if: ${{ github.ref != 'refs/heads/morpho-tax-v3-v4-comparison' && ((github.event_name == 'workflow_dispatch' && inputs.simulation_target == 'omni-router') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[omni-router-fork]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -138,3 +138,49 @@ jobs:
           path: omni-router-fork-output-v1/
           if-no-files-found: warn
           retention-days: 30
+
+  morpho-tax-comparison:
+    if: github.ref == 'refs/heads/morpho-tax-v3-v4-comparison'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: curveyield3/Smart-Contracts
+          ref: d3453b646b1129319a0f5bd71ff127f5b390da2b
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+      - name: Install pinned compiler and dependencies
+        run: npm install --prefix "$RUNNER_TEMP/morpho-deps" --no-save --no-package-lock --ignore-scripts solc@0.8.30 ethers@6.15.0 @openzeppelin/contracts@4.9.6
+      - name: Run exact-source comparison on an isolated Ethereum fork
+        env:
+          RPC_ETHEREUM: ${{ secrets.RPC_ETHEREUM }}
+          ETH_RPC_URL: ${{ secrets.ETH_RPC_URL }}
+          ETHEREUM_RPC_URL: ${{ secrets.ETHEREUM_RPC_URL }}
+        run: |
+          set -euo pipefail
+          export NODE_PATH="$RUNNER_TEMP/morpho-deps/node_modules"
+          UPSTREAM="${RPC_ETHEREUM:-${ETH_RPC_URL:-${ETHEREUM_RPC_URL:-}}}"
+          : "${UPSTREAM:?No configured Ethereum archive RPC}"
+          test "$(cast chain-id --rpc-url "$UPSTREAM")" = 1
+          anvil --fork-url "$UPSTREAM" --fork-block-number 25922974 --chain-id 1 --port 8545 --silent > morpho-tax-anvil.log 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            if cast chain-id --rpc-url http://127.0.0.1:8545 >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          test "$(cast chain-id --rpc-url http://127.0.0.1:8545)" = 1
+          node MorphoTaxVault/comparison-v1/compare_v1.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: morpho-tax-v3-v4-comparison
+          path: |
+            morpho-tax-comparison.json
+            morpho-tax-anvil.log
