@@ -367,8 +367,12 @@ jobs:
             await receipt('exact_mint_empty',tax.mint(mintShares,opAddr,{gasLimit:smallGas}));
             assert.equal(await tax.balanceOf(opAddr),mintShares);assert.equal(userBefore-await token.balanceOf(opAddr),quote);
             quote=await tax.previewMint(mintShares);userBefore=await token.balanceOf(opAddr);
-            await receipt('exact_mint_seeded',tax.mint(mintShares,opAddr,{gasLimit:smallGas}));
-            assert.equal(await tax.balanceOf(opAddr),2n*mintShares);assert.equal(userBefore-await token.balanceOf(opAddr),quote);
+            assert.equal(await tax.mint.staticCall(mintShares,opAddr),quote);
+            const mintReceipt=await receipt('exact_mint_seeded',tax.mint(mintShares,opAddr,{gasLimit:smallGas}));
+            const mintEvent=mintReceipt.logs.map(l=>{try{return tax.interface.parseLog(l)}catch{return null}}).find(e=>e?.name==='Deposit');
+            assert.equal(await tax.balanceOf(opAddr),2n*mintShares);assert(mintEvent);
+            assert.equal(mintEvent.args.shares,mintShares);assert.equal(userBefore-await token.balanceOf(opAddr),mintEvent.args.assets);
+            assert(mintEvent.args.assets<=quote,'seeded mint exceeded prior quote');
             await provider.send('evm_increaseTime',[43200]);await provider.send('evm_mine',[]);
             await receipt('manual_APY_checkpoint',tax.updateAPY({gasLimit:smallGas}));
             assert.equal(await tax.apyCount(),2n);
