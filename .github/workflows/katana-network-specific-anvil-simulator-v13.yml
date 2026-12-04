@@ -207,7 +207,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        variant: ['direct-gate']
+        variant: ['consolidated']
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -216,7 +216,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: curveyield3/Smart-Contracts
-          ref: 8e011146bea8b9e4571eb0eb0dc38d6cc968181a
+          ref: e3430e348b1f63ed5297f713f237afa29909740f
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -231,11 +231,11 @@ jobs:
           const base='Markets/ProtectedVaultFactory/';
           const deps=process.env.RUNNER_TEMP;
           const variant='${{ matrix.variant }}', vaultVersion=9;
-          for(const [file,version,viaIR] of [['CurveYieldProtectedVaultFactory-v6.sol','28',true],['CurveYieldMorphoTaxVaultFactory_v'+vaultVersion+'.sol','30',true]]){
+          for(const [file,version,viaIR] of [['CurveYieldProtectedVaultFactory-v7.sol','28',true],['CurveYieldMorphoTaxVaultFactory_v'+vaultVersion+'.sol','30',true]]){
             const solc=require(deps+'/solc'+version+'/node_modules/solc');
             const original=fs.readFileSync(base+file,'utf8');
             const originalHash=crypto.createHash('sha256').update(original).digest('hex');
-            const expected=version==='28'?'e1b4fe4a484cc5a601041f9e0c4107110eaa6707':'7e12f71bbd5a4deaab23eeb01c4f421360340444';
+            const expected=version==='28'?'5bb47396ee5285381e57de1dc8c1500d57a0a071':'7e12f71bbd5a4deaab23eeb01c4f421360340444';
             if(require('child_process').execFileSync('git',['hash-object',base+file],{encoding:'utf8'}).trim()!==expected)throw Error('Unexpected production source '+file);
             let content=original;
             if(version==='28'){
@@ -357,8 +357,17 @@ jobs:
             assert.equal((await provider.getCode(cc)).length/2-1,45);
             assert.equal((await provider.getCode(sc)).length/2-1,45);
             const logic=new ethers.Contract(impl,controllerAbi,other);
-            await assert.rejects(logic.initializeController.staticCall());
-            await assert.rejects(ctrl.initializeController.staticCall());
+            assert.equal(await logic.initialized(),true);
+            assert.equal(await ctrl.initialized(),true);
+            await assert.rejects(logic.createVault.staticCall(...args,ethers.ZeroAddress,ethers.ZeroAddress,{value:E('0.1')}));
+            await assert.rejects(ctrl.createVault.staticCall(...args,nv,tw,{value:E('0.1')}));
+            await assert.rejects(stdCtrl.createVault.staticCall(...args,ethers.ZeroAddress,ethers.ZeroAddress,{value:E('0.1')}));
+            const custodyAbi=art('CurveYieldFeeShareCustody').abi;
+            for(const custodyAddress of [await ctrl.performanceFeeCustody(),await ctrl.managementFeeCustody()]){
+              const custody=new ethers.Contract(custodyAddress,custodyAbi,other);
+              eq(await custody.controller(),cc);eq(await custody.vault(),nv);
+              await assert.rejects(custody.sendShares.staticCall(otherAddr,1n,otherAddr,1n));
+            }
             eq(await stdCtrl.vault(),sv);eq(await ctrl.vault(),nv);
             assert.equal(await stdCtrl.flatProtocolFeeWad(),E('0.002'));
             assert.equal(await ctrl.flatProtocolFeeWad(),E('0.002'));
@@ -486,7 +495,12 @@ jobs:
             await receipt('controller_submit_revoke',ctrl.submitCuratorAction(revoke));
             await receipt('controller_revoke',ctrl.connect(other).revokeCuratorAction(revoke));
             await assert.rejects(ctrl.executeCuratorAction.staticCall(revoke));
-            await receipt('controller_multicall',ctrl.multicall([ctrl.interface.encodeFunctionData('setVaultName',['Renamed']),ctrl.interface.encodeFunctionData('setVaultSymbol',['RNV'])]));
+            const batch=[ctrl.interface.encodeFunctionData('setVaultName',['Renamed']),ctrl.interface.encodeFunctionData('setVaultSymbol',['RNV'])];
+            await assert.rejects(ctrl.connect(other).multicall.staticCall(batch));
+            await receipt('controller_multicall',ctrl.multicall(batch));
+            const metadata=new ethers.Contract(nv,['function name() view returns(string)','function symbol() view returns(string)'],op);
+            assert.equal(await metadata.name(),'Renamed');assert.equal(await metadata.symbol(),'RNV');
+            console.log('PASS direct implementation multicall preserves operator permission and clone context');
             await receipt('controller_propose_operator',ctrl.proposeOperator(otherAddr));await receipt('controller_accept_operator',ctrl.connect(other).acceptOperator());eq(await ctrl.operator(),otherAddr);eq(await stdCtrl.operator(),opAddr);
             await assert.rejects(ctrl.setDepositFeeBps.staticCall(10n));
             console.log('PASS controller fee accrual, custody settlement, governance delay, role isolation and multicall');
