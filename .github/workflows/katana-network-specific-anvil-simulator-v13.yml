@@ -207,7 +207,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        variant: ['direct', 'clone', 'accrual']
+        variant: ['baseline']
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -230,12 +230,12 @@ jobs:
           const fs=require('fs'), path=require('path'), crypto=require('crypto');
           const base='Markets/ProtectedVaultFactory/';
           const deps=process.env.RUNNER_TEMP;
-          const variant='${{ matrix.variant }}', vaultVersion=variant==='clone'?8:7;
+          const variant='${{ matrix.variant }}', vaultVersion=7;
           for(const [file,version,viaIR] of [['CurveYieldProtectedVaultFactory-v3.sol','28',true],['CurveYieldMorphoTaxVaultFactory_v'+vaultVersion+'.sol','30',true]]){
             const solc=require(deps+'/solc'+version+'/node_modules/solc');
             const original=fs.readFileSync(base+file,'utf8');
             const originalHash=crypto.createHash('sha256').update(original).digest('hex');
-            const expected=version==='28'?'85918a745a0926a91d3998a955b51885cbee54f9':vaultVersion===8?'b326387b33b50714a2288df3bb73763734447047':'a7d2c518e3d21c321586862ffe6f072764f7b01a';
+            const expected=version==='28'?'85918a745a0926a91d3998a955b51885cbee54f9':'a7d2c518e3d21c321586862ffe6f072764f7b01a';
             if(require('child_process').execFileSync('git',['hash-object',base+file],{encoding:'utf8'}).trim()!==expected)throw Error('Unexpected production source '+file);
             let content=original;
             if(version==='28'){
@@ -244,13 +244,6 @@ jobs:
                 content=content.replace(a,b);
               }
               console.log('TEST_ONLY: Katana factory and chain guard substituted; repository source unchanged');
-            }
-            if(version==='30' && variant==='accrual'){
-              const anchor='        uint256 wantBefore = available();';
-              if(content.split(anchor).length!==2)throw Error('Unexpected accrual test anchor');
-              content=content.replace(anchor,'        if (exactShares != 0) IMorphoAccrual(address(morphoVault)).accrueInterest();\n'+anchor);
-              content=content.replace('error InvalidOwner();','interface IMorphoAccrual { function accrueInterest() external; }\nerror InvalidOwner();');
-              console.log('TEST_ONLY: early native accrual experiment for exact mint; V7 source unchanged');
             }
             const input={language:'Solidity',sources:{[file]:{content}},settings:{optimizer:{enabled:true,runs:200},viaIR,evmVersion:'cancun',outputSelection:{'*':{'*':['abi','evm.bytecode.object','evm.deployedBytecode.object']}}}};
             const imported={};
@@ -306,7 +299,7 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/eth-deps/node_modules"
           node <<'NODE'
           const fs=require('fs'), assert=require('node:assert/strict'), {ethers}=require('ethers');
-          const variant='${{ matrix.variant }}', vaultVersion=variant==='clone'?8:7;
+          const variant='${{ matrix.variant }}', vaultVersion=7;
           const provider=new ethers.JsonRpcProvider('http://127.0.0.1:8545');
           const gasLimit=20000000n, smallGas=2000000n;
           const E=ethers.parseEther;
@@ -321,7 +314,7 @@ jobs:
             const op=await provider.getSigner(0), other=await provider.getSigner(1), treasury=await provider.getSigner(2);
             const opAddr=await op.getAddress(), otherAddr=await other.getAddress(), recipient=await treasury.getAddress();
             const asset='0xEE7D8BCFb72bC1880D0Cf19822eB0A2e6577aB62';
-            const token=new ethers.Contract(asset,['function deposit() payable','function balanceOf(address) view returns(uint256)','function approve(address,uint256) returns(bool)'],op);
+            const token=new ethers.Contract(asset,['function deposit() payable','function balanceOf(address) view returns(uint256)','function approve(address,uint256) returns(bool)','function transfer(address,uint256) returns(bool)'],op);
             const nativeAbi=['function owner() view returns(address)','function curator() view returns(address)','function asset() view returns(address)','function sendAssetsGate() view returns(address)','function canSendAssets(address) view returns(bool)','function abdicated(bytes4) view returns(bool)','function deposit(uint256,address) returns(uint256)','function mint(uint256,address) returns(uint256)','function redeem(uint256,address,address) returns(uint256)','function balanceOf(address) view returns(uint256)','function setSendAssetsGate(address)','function performanceFee() view returns(uint256)','function managementFee() view returns(uint256)'];
             await receipt('fund_WETH',token.deposit({value:E('150')}));
             const taxFactory=await deploy('CurveYieldMorphoTaxVaultFactoryV'+vaultVersion,op,[recipient]);
@@ -416,6 +409,55 @@ jobs:
               console.log('PASS independent clone state');
             }
             await assert.rejects(taxFactory.createVault.staticCall(sv,'Invalid','IV',151n,150n,otherAddr,{gasLimit}));await assert.rejects(taxFactory.createVault.staticCall(sv,'Invalid','IV',150n,151n,otherAddr,{gasLimit}));console.log('PASS initial fee cap enforced');
+            // Controller benchmark: two fee streams, governance, role boundaries and native actions.
+            const gov=ctrl.connect(treasury);
+            const P=E('0.1'), M=E('0.02'), YEAR=365n*86400n;
+            await assert.rejects(ctrl.connect(other).setOperatorPerformanceFee.staticCall(P));
+            await assert.rejects(ctrl.connect(other).setOperatorManagementFee.staticCall(M));
+            await assert.rejects(ctrl.scheduleProtocolFeeRates.staticCall(E('0.003'),300n,E('0.001'),300n));
+            await receipt('controller_perf_fee',ctrl.setOperatorPerformanceFee(P));
+            assert.equal(await native.performanceFee(),await ctrl.totalFeeFor(P));
+            await receipt('controller_mgmt_fee',ctrl.setOperatorManagementFee(M));
+            assert.equal(await native.managementFee(),await ctrl.managementFeePerSecondFor(M));
+            await receipt('controller_max_rate',ctrl.setMaxRate(2n*E('1')/YEAR));
+            await receipt('controller_yield_donation',token.transfer(nv,E('1')));
+            await provider.send('evm_increaseTime',[86400*7]);await provider.send('evm_mine',[]);
+            const perfCust=await ctrl.performanceFeeCustody(),mgmtCust=await ctrl.managementFeeCustody();
+            const recBefore=await native.balanceOf(recipient),opBefore=await native.balanceOf(opAddr);
+            const distribution=await receipt('controller_distribute_nonzero',ctrl.connect(other).distribute());
+            const dist=distribution.logs.filter(l=>l.address.toLowerCase()===cc.toLowerCase()).map(l=>{try{return ctrl.interface.parseLog(l)}catch{return null}}).find(e=>e?.name==='Distributed');
+            assert(dist);assert(dist.args.performanceProtocolShares+dist.args.performanceOperatorShares>0n);assert(dist.args.managementProtocolShares+dist.args.managementOperatorShares>0n);
+            assert.equal(await native.balanceOf(perfCust),0n);assert.equal(await native.balanceOf(mgmtCust),0n);
+            assert.equal(await native.balanceOf(recipient)-recBefore,dist.args.performanceProtocolShares+dist.args.managementProtocolShares);
+            assert.equal(await native.balanceOf(opAddr)-opBefore,dist.args.performanceOperatorShares+dist.args.managementOperatorShares);
+            await receipt('controller_distribute_again',ctrl.distribute());
+            await receipt('controller_perf_recipient',ctrl.setOperatorFeeRecipient(otherAddr));
+            await receipt('controller_mgmt_recipient',ctrl.setOperatorManagementFeeRecipient(otherAddr));
+            await receipt('controller_protocol_recipient',gov.setProtocolFeeRecipient(otherAddr));
+            eq(await ctrl.operatorRecipient(),otherAddr);eq(await ctrl.managementOperatorRecipient(),otherAddr);eq(await ctrl.protocolRecipient(),otherAddr);
+            const rates=[E('0.003'),300n,E('0.001'),300n];
+            await receipt('controller_schedule_rates',gov.scheduleProtocolFeeRates(...rates));
+            await assert.rejects(ctrl.executeProtocolFeeRates.staticCall());
+            await receipt('controller_cancel_rates',gov.cancelProtocolFeeRates());
+            await receipt('controller_reschedule_rates',gov.scheduleProtocolFeeRates(...rates));
+            await provider.send('evm_increaseTime',[86400*90+1]);await provider.send('evm_mine',[]);
+            await receipt('controller_execute_rates',ctrl.connect(other).executeProtocolFeeRates());
+            assert.equal(await ctrl.flatProtocolFeeWad(),rates[0]);assert.equal(await ctrl.operatorSurchargeBps(),rates[1]);
+            assert.equal(await ctrl.flatManagementFeeAnnualWad(),rates[2]);assert.equal(await ctrl.managementSurchargeBps(),rates[3]);
+            assert.equal(await native.performanceFee(),await ctrl.totalFeeFor(P));assert.equal(await native.managementFee(),await ctrl.managementFeePerSecondFor(M));
+            const grant=new ethers.Interface(['function setControllerAllocator(address,bool)']).encodeFunctionData('setControllerAllocator',[otherAddr,true]);
+            await receipt('controller_submit_allocator',ctrl.submitCuratorAction(grant));
+            await receipt('controller_execute_allocator',ctrl.connect(other).executeCuratorAction(grant));assert.equal(await ctrl.isAllocator(otherAddr),true);
+            const denied=new ethers.Interface(['function setPerformanceFee(uint256)']).encodeFunctionData('setPerformanceFee',[0]);
+            await assert.rejects(ctrl.submitCuratorAction.staticCall(denied));
+            const revoke=new ethers.Interface(['function setControllerAllocator(address,bool)']).encodeFunctionData('setControllerAllocator',[otherAddr,false]);
+            await receipt('controller_submit_revoke',ctrl.submitCuratorAction(revoke));
+            await receipt('controller_revoke',ctrl.connect(other).revokeCuratorAction(revoke));
+            await assert.rejects(ctrl.executeCuratorAction.staticCall(revoke));
+            await receipt('controller_multicall',ctrl.multicall([ctrl.interface.encodeFunctionData('setVaultName',['Renamed']),ctrl.interface.encodeFunctionData('setVaultSymbol',['RNV'])]));
+            await receipt('controller_propose_operator',ctrl.proposeOperator(otherAddr));await receipt('controller_accept_operator',ctrl.connect(other).acceptOperator());eq(await ctrl.operator(),otherAddr);eq(await stdCtrl.operator(),opAddr);
+            await assert.rejects(ctrl.setDepositFeeBps.staticCall(10n));
+            console.log('PASS controller fee accrual, custody settlement, governance delay, role isolation and multicall');
             console.log('FORK_RESULT',JSON.stringify(report));
           }
           main().catch(e=>{console.error(e);process.exitCode=1});
@@ -423,7 +465,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: protected-vault-optimization-${{ matrix.variant }}
+          name: protected-controller-comparison-${{ matrix.variant }}
           path: |
             CurveYield*.json
             protected-v3-fork.json
