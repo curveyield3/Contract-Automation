@@ -203,6 +203,11 @@ jobs:
 
   protected-vault-v3:
     if: github.ref == 'refs/heads/protected-vault-factory-v3'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        via_ir: ['false', 'true']
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -225,7 +230,7 @@ jobs:
           const fs=require('fs'), path=require('path'), crypto=require('crypto');
           const base='Markets/ProtectedVaultFactory/';
           const deps=process.env.RUNNER_TEMP;
-          for(const [file,version,viaIR] of [['CurveYieldProtectedVaultFactory-v3.sol','28',true],['CurveYieldMorphoTaxVaultFactory_v5.sol','30',true]]){
+          for(const [file,version,viaIR] of [['CurveYieldProtectedVaultFactory-v3.sol','28',true],['CurveYieldMorphoTaxVaultFactory_v5.sol','30',${{ matrix.via_ir }}]]){
             const solc=require(deps+'/solc'+version+'/node_modules/solc');
             const original=fs.readFileSync(base+file,'utf8');
             const originalHash=crypto.createHash('sha256').update(original).digest('hex');
@@ -369,7 +374,7 @@ jobs:
             quote=await tax.previewMint(mintShares);userBefore=await token.balanceOf(opAddr);
             assert.equal(await tax.mint.staticCall(mintShares,opAddr),quote);
             const mintReceipt=await receipt('exact_mint_seeded',tax.mint(mintShares,opAddr,{gasLimit:smallGas}));
-            const mintEvent=mintReceipt.logs.map(l=>{try{return tax.interface.parseLog(l)}catch{return null}}).find(e=>e?.name==='Deposit');
+            const mintEvent=mintReceipt.logs.filter(l=>l.address.toLowerCase()===tw.toLowerCase()).map(l=>{try{return tax.interface.parseLog(l)}catch{return null}}).find(e=>e?.name==='Deposit');
             assert.equal(await tax.balanceOf(opAddr),2n*mintShares);assert(mintEvent);
             assert.equal(mintEvent.args.shares,mintShares);assert.equal(userBefore-await token.balanceOf(opAddr),mintEvent.args.assets);
             assert(mintEvent.args.assets<=quote,'seeded mint exceeded prior quote');
@@ -389,7 +394,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: protected-vault-v3-build
+          name: protected-vault-v3-build-via-ir-${{ matrix.via_ir }}
           path: |
             CurveYield*.json
             protected-v3-fork.json
