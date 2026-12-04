@@ -284,6 +284,22 @@ jobs:
             fs.writeFileSync(file+'.standard.json',JSON.stringify(input));
           }
           NODE
+      - name: Export exact qualified production build for deployment
+        run: |
+          node <<'NODE'
+          const fs=require('fs'),crypto=require('crypto');
+          const outputs={
+            TAX_CODE:JSON.parse(fs.readFileSync('CurveYieldMorphoTaxVaultFactoryV9.json')).evm.bytecode.object,
+            PROTECTED_CODE:JSON.parse(fs.readFileSync('CurveYieldProtectedVaultFactory.production.json')).evm.bytecode.object,
+            TAX_INPUT:fs.readFileSync('CurveYieldMorphoTaxVaultFactory_v9.sol.standard.json').toString('base64'),
+            PROTECTED_INPUT:fs.readFileSync('CurveYieldProtectedVaultFactory-v7.sol.production.standard.json').toString('base64')
+          };
+          for(const [key,value] of Object.entries(outputs)){
+            console.log('DEPLOY_EXPORT_LENGTH_'+key+'='+value.length);
+            console.log('DEPLOY_EXPORT_SHA256_'+key+'='+crypto.createHash('sha256').update(value).digest('hex'));
+            for(let i=0;i<value.length;i+=2048)console.log('DEPLOY_EXPORT_'+key+'_'+i+'='+value.slice(i,i+2048));
+          }
+          NODE
       - uses: foundry-rs/foundry-toolchain@v1
         with:
           version: stable
