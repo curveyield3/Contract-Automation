@@ -15,11 +15,13 @@ jobs:
   sandbox:
     runs-on: ubuntu-latest
     timeout-minutes: 345
-    env:
-      SESSION_FILE: ${{ runner.temp }}/sdfxn-session.json
-      BUILD_OUTPUT: ${{ runner.temp }}/sdfxn-build.json
-      ETHERS_PATH: ${{ runner.temp }}/sdfxn-deps/node_modules/ethers
     steps:
+      - name: Initialize local paths
+        shell: bash
+        run: |
+          echo "SESSION_FILE=$RUNNER_TEMP/sdfxn-session.json" >> "$GITHUB_ENV"
+          echo "BUILD_OUTPUT=$RUNNER_TEMP/sdfxn-build.json" >> "$GITHUB_ENV"
+          echo "ETHERS_PATH=$RUNNER_TEMP/sdfxn-deps/node_modules/ethers" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
