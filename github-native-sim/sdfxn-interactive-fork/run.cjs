@@ -55,16 +55,16 @@ async function setup(){
  const safe=new E.Contract(A.safe,['function enableModule(address)','function isModuleEnabled(address) view returns(bool)'],await imp(A.safe));
  try{for(const a of [fa,stA]){await tx('fork Safe enableModule '+a,safe.enableModule(a));assert(await safe.isModuleEnabled(a))}}finally{await rpc('anvil_stopImpersonatingAccount',[A.safe])}
  const registry=new E.Contract(A.registry,['function poolLength() view returns(uint256)','function poolInfo(uint256) view returns(address,address,address,address,uint8)'],P);
- const count=Number(await registry.poolLength());assert(count<500);
- const pids=new Map();for(let i=0;i<count;i++){const p=await registry.poolInfo(i);if(p[4]>0n)pids.set(p[1].toLowerCase(),{pid:i,asset:p[2].toLowerCase()})}
+ // Exact active pool IDs independently resolved from Convex PoolRegistry; recheck each binding on the fork before creating a sidecar.
+ const pids={'fxusd-stability':36,'eth-fxn':6,'fxn-cvxfxn':7,'fxn-sdfxn':8,'gho-fxusd':14,'usdc-fxusd':32,'usdn-fxusd':39,'reusd-fxusd':38,'fxsave-scrvusd':40,'msusd-fxusd':41,'stable-avengers':42,'dola-fxsave':43,'usdnr-fxusd':44,'ousd-fxusd':45};
  const manifest={chainId:31337,controller:pcA,pools:{}},failures=[];
  for(const [id,[g,t]] of Object.entries(pairs)){
   const snap=await rpc('evm_snapshot');
   try{
    const gauge=new E.Contract(g,GAUGE,P);eq(await gauge.stakingToken(),t);eq(await gauge.governanceToken(),A.fxn);eq(await gauge.controller(),A.controller);assert(await gauge.isActive());
    eq(await gauge.balanceOf(A.locker),0n); // Do not adopt pre-existing locker principal.
-   const match=pids.get(g);
-   if(match){eq(match.asset,t);await tx('create '+id+' Convex PID '+match.pid,fac.create(match.pid))}else await tx('create '+id+' locker-only',fac.createVault(g));
+   const pid=pids[id],match=pid===undefined?null:{pid};
+   if(match){const bound=await registry.poolInfo(pid);eq(bound[1],g);eq(bound[2],t);assert(bound[4]>0n);await tx('create '+id+' Convex PID '+pid,fac.create(pid))}else await tx('create '+id+' locker-only',fac.createVault(g));
    const v=await pc.vault(g),r=await pc.rewardReceiver(g),side=await sf.getSidecar(g);assert(v!==Z&&r!==Z);
    const vault=ctr('RewardVault',v);eq(await vault.asset(),t);eq(await vault.gauge(),g);assert(await pc.isValidAllocationTarget(g,A.locker));
    // Factory performs allowance and reward receiver setup through real locker execution.
