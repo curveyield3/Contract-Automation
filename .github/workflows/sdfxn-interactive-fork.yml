@@ -1,0 +1,125 @@
+name: sdFXN interactive Ethereum fork v1
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/sdfxn-interactive-fork.yml'
+      - 'github-native-sim/sdfxn-interactive-fork/run.cjs'
+permissions:
+  contents: read
+concurrency:
+  group: sdfxn-interactive-fork
+  cancel-in-progress: false
+jobs:
+  sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    env:
+      SESSION_FILE: ${{ runner.temp }}/sdfxn-session.json
+      BUILD_OUTPUT: ${{ runner.temp }}/sdfxn-build.json
+      ETHERS_PATH: ${{ runner.temp }}/sdfxn-deps/node_modules/ethers
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.5.1
+      - name: Compile exact retained source, no source publication
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/sdfxn-deps" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund ethers@6.15.0 solc@0.8.28
+          curl --fail --silent --show-error --location --retry 3 --max-time 60 'https://raw.githubusercontent.com/curveyield3/Smart-Contracts/28748d66691b6b5df74d2e52bd7c476b1b1b8723/VAULTS/sdFXN/sdFXN_OnlyBoost_standard_v3.json' -o "$RUNNER_TEMP/sdfxn-input.json"
+          echo "1e4a57eb9bdf13b724423cead1aa331c08f7477fda47de8d3929a930c729c0c7  $RUNNER_TEMP/sdfxn-input.json" | sha256sum -c -
+          node - <<'NODE'
+          const fs=require('fs'),solc=require(process.env.RUNNER_TEMP+'/sdfxn-deps/node_modules/solc');
+          const x=JSON.parse(solc.compile(fs.readFileSync(process.env.RUNNER_TEMP+'/sdfxn-input.json','utf8')));
+          const errors=(x.errors||[]).filter(e=>e.severity==='error');
+          if(errors.length){console.error(errors.map(e=>e.formattedMessage).join('\n'));process.exit(1)}
+          fs.writeFileSync(process.env.BUILD_OUTPUT,JSON.stringify(x));
+          console.log('Source hash verified; Solidity compilation complete:',solc.version());
+          NODE
+      - name: Start isolated fork and configure all vaults and test balances
+        env:
+          SOURCE_RPC: ${{ secrets.RPC_ETHEREUM }}
+        shell: bash
+        timeout-minutes: 145
+        run: |
+          set -euo pipefail
+          : "${SOURCE_RPC:?Missing RPC_ETHEREUM}"
+          test "$(timeout 30 cast chain-id --rpc-url "$SOURCE_RPC")" = 1
+          block="$(timeout 30 cast block-number --rpc-url "$SOURCE_RPC")"
+          [[ "$block" =~ ^[0-9]+$ ]]
+          export FORK_BLOCK="$block"
+          echo "FORK_BLOCK=$block" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/sdfxn-state"
+          anvil --host 127.0.0.1 --port 8545 --chain-id 31337 --fork-url "$SOURCE_RPC" --fork-block-number "$block" --state "$RUNNER_TEMP/sdfxn-state/state.json" --state-interval 60 --silent >"$RUNNER_TEMP/sdfxn-anvil.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/sdfxn-anvil.pid"
+          for i in $(seq 1 120); do
+            if [ "$(timeout 5 cast chain-id --rpc-url http://127.0.0.1:8545 2>/dev/null || true)" = 31337 ]; then break; fi
+            sleep 2
+          done
+          test "$(timeout 10 cast chain-id --rpc-url http://127.0.0.1:8545)" = 31337
+          node github-native-sim/sdfxn-interactive-fork/run.cjs setup
+      - name: Open restricted wallet RPC tunnel
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 https://github.com/cloudflare/cloudflared/releases/download/2026.11.1/cloudflared-linux-amd64 -o "$RUNNER_TEMP/cloudflared"
+          printf '%s  %s\n' 97bb3b02d23a5980fc9c15a1a270e692da1923f103f920d5b16d4931d5ab55e7 "$RUNNER_TEMP/cloudflared" | sha256sum -c -
+          chmod 0500 "$RUNNER_TEMP/cloudflared"
+          node github-native-sim/sdfxn-interactive-fork/run.cjs serve >"$RUNNER_TEMP/sdfxn-gateway.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/sdfxn-gateway.pid"
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 3 http://127.0.0.1:8787/session >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS --max-time 5 http://127.0.0.1:8787/session >/dev/null
+          "$RUNNER_TEMP/cloudflared" tunnel --url http://127.0.0.1:8787 --no-autoupdate > "$RUNNER_TEMP/sdfxn-tunnel.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/sdfxn-tunnel.pid"
+          origin=""
+          for i in $(seq 1 90); do
+            origin="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$RUNNER_TEMP/sdfxn-tunnel.log" | head -1 || true)"
+            if [ -n "$origin" ] && curl -fsS --max-time 5 "$origin/session" > "$RUNNER_TEMP/sdfxn-public-session.json"; then break; fi
+            sleep 2
+          done
+          test -n "$origin"
+          test "$(curl -fsS --max-time 10 -H 'content-type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' "$origin/rpc" | jq -r '.result')" = 0x7a69
+          curl -fsS --max-time 10 -H 'content-type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"anvil_nodeInfo","params":[]}' "$origin/rpc" | jq -e '.error' >/dev/null
+          mkdir -p "$RUNNER_TEMP/sdfxn-evidence"
+          jq --arg origin "$origin" '. + {origin:$origin,rpcUrl:($origin+"/rpc")}' "$RUNNER_TEMP/sdfxn-public-session.json" > "$RUNNER_TEMP/sdfxn-evidence/session.json"
+          echo "Fork session ready: $origin"
+          jq '{expiresAt,chainId,ethWei,vaults:(.manifest.pools|length),funded:(.funding|length),failures,fundFailures}' "$RUNNER_TEMP/sdfxn-evidence/session.json"
+          echo "Fork session manifest: $origin/session" >> "$GITHUB_STEP_SUMMARY"
+          echo "RPC: $origin/rpc" >> "$GITHUB_STEP_SUMMARY"
+          echo "FORK_ORIGIN=$origin" >> "$GITHUB_ENV"
+      - name: Publish non-secret fork registration and funding manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdfxn-interactive-session-${{ github.run_id }}
+          path: ${{ runner.temp }}/sdfxn-evidence/session.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Maintain three-hour interactive testing session
+        shell: bash
+        run: |
+          set -euo pipefail
+          expires="$(jq -r .expiresAt "$SESSION_FILE")"
+          until [ "$(date -u +%s)" -ge "$(date -u -d "$expires" +%s)" ]; do
+            for name in anvil gateway tunnel; do kill -0 "$(cat "$RUNNER_TEMP/sdfxn-$name.pid")"; done
+            sleep 15
+          done
+      - name: Stop isolated session and discard temporary state
+        if: always()
+        shell: bash
+        run: |
+          for name in tunnel gateway anvil; do
+            f="$RUNNER_TEMP/sdfxn-$name.pid"
+            if [ -f "$f" ]; then kill "$(cat "$f")" 2>/dev/null || true; fi
+          done
