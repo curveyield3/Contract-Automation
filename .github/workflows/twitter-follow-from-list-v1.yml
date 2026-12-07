@@ -19,7 +19,7 @@ permissions:
 
 concurrency:
   group: twitter-follow-from-list-v1
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   follow:
