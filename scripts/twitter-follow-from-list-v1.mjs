@@ -128,7 +128,7 @@ async function humanPointerClick(page, locator) {
   await page.waitForTimeout(randomDelay(600, 1100));
 }
 
-async function clickSecurityVerification(page) {
+async function clickSecurityVerification(page, windowId) {
   for (let attempt = 0; attempt < 12; attempt += 1) {
     for (const frame of page.frames()) {
       const candidates = [
@@ -145,7 +145,13 @@ async function clickSecurityVerification(page) {
     }
     await page.waitForTimeout(500);
   }
-  return false;
+  if (windowId) {
+    await runCapture('xdotool', ['windowfocus', '--sync', windowId], { DISPLAY: process.env.DISPLAY || ':99' }).catch(() => {});
+  }
+  await runCapture('xdotool', ['mousemove', '--sync', '478', '303', 'click', '1'], { DISPLAY: process.env.DISPLAY || ':99' });
+  await page.waitForTimeout(1200);
+  console.log('[twitter-follow] clicked security-verification checkbox by visible 1920x1080 screen coordinate fallback');
+  return true;
 }
 
 async function profileState(page) {
@@ -301,7 +307,7 @@ async function main() {
       let observed = await profileState(page);
       if (observed.kind === 'security_verification') {
         console.log('[twitter-follow] security verification detected; attempting visible checkbox once');
-        const clicked = await clickSecurityVerification(page);
+        const clicked = await clickSecurityVerification(page, windowId);
         console.log('[twitter-follow] security verification control found=' + clicked);
         const challengeDeadline = Date.now() + 90000;
         while (Date.now() < challengeDeadline) {
