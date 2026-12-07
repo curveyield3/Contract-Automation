@@ -267,6 +267,7 @@ async function main() {
 
     let followedThisRun = 0;
     let visitedThisRun = 0;
+    let consecutiveUnconfirmed = 0;
     const maxVisited = Math.max(100, maxFollows * 8);
 
     while (state.nextIndex < urls.length && followedThisRun < maxFollows && visitedThisRun < maxVisited) {
@@ -313,6 +314,7 @@ async function main() {
         state.completed = state.nextIndex >= urls.length;
         state.updatedAt = new Date().toISOString();
         await writeJson(outputProgressPath, state);
+        consecutiveUnconfirmed = 0;
         console.log('[twitter-follow] already-following skip=' + target);
         continue;
       }
@@ -351,11 +353,17 @@ async function main() {
         state.completed = state.nextIndex >= urls.length;
         state.updatedAt = new Date().toISOString();
         await writeJson(outputProgressPath, state);
-        console.log('[twitter-follow] unconfirmed-follow skip=' + target + ' failedSkipCount=' + state.failedFollowSkipped);
+        consecutiveUnconfirmed += 1;
+        console.log('[twitter-follow] unconfirmed-follow skip=' + target + ' failedSkipCount=' + state.failedFollowSkipped + ' consecutive=' + consecutiveUnconfirmed);
+        if (consecutiveUnconfirmed >= 2) {
+          console.log('[twitter-follow] stopping session after two consecutive unconfirmed follows');
+          break;
+        }
         await page.waitForTimeout(randomDelay(15000, 25000));
         continue;
       }
 
+      consecutiveUnconfirmed = 0;
       followedThisRun += 1;
       state.followedCount = Number(state.followedCount || 0) + 1;
       state.lastSuccessfulUrl = target;
