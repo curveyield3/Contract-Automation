@@ -77,7 +77,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y xvfb openbox xdotool scrot xclip imagemagick
+          sudo apt-get install -y xvfb x11-utils openbox xdotool scrot xclip imagemagick
           command -v google-chrome >/dev/null || command -v google-chrome-stable >/dev/null || command -v chromium >/dev/null
 
       - name: Start visible browser desktop
