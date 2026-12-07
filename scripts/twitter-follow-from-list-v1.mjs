@@ -318,7 +318,7 @@ async function main() {
       }
 
       await humanPointerClick(page, observed.follow);
-      const deadline = Date.now() + 7000;
+      let deadline = Date.now() + 7000;
       let confirmed = false;
       while (Date.now() < deadline) {
         confirmed = await page.locator('[data-testid$="-unfollow"]').first().isVisible().catch(() => false);
@@ -326,8 +326,26 @@ async function main() {
         await page.waitForTimeout(350);
       }
       if (!confirmed) {
+        console.log('[twitter-follow] follow not immediately confirmed; cooling down before one retry=' + target);
+        await page.waitForTimeout(randomDelay(30000, 45000));
+        const retryObserved = await profileState(page);
+        if (retryObserved.kind === 'following') {
+          confirmed = true;
+        } else if (retryObserved.kind === 'not_following') {
+          await humanPointerClick(page, retryObserved.follow);
+          deadline = Date.now() + 10000;
+          while (Date.now() < deadline) {
+            confirmed = await page.locator('[data-testid$="-unfollow"]').first().isVisible().catch(() => false);
+            if (confirmed) break;
+            await page.waitForTimeout(400);
+          }
+        } else if (retryObserved.kind === 'platform_block') {
+          throw new Error('X platform block while retrying ' + target + ': ' + retryObserved.text.replace(/\s+/g, ' ').slice(0, 400));
+        }
+      }
+      if (!confirmed) {
         await page.screenshot({ path: path.join(evidenceDir, 'follow-not-confirmed-' + currentIndex + '.png'), fullPage: false }).catch(() => {});
-        throw new Error('Follow click was not confirmed at ' + target);
+        throw new Error('Follow click was not confirmed after one cooldown retry at ' + target);
       }
 
       followedThisRun += 1;
@@ -346,7 +364,12 @@ async function main() {
           fullPage: false
         }).catch(() => {});
       }
-      await page.waitForTimeout(randomDelay(3500, 7000));
+      if (followedThisRun % 15 === 0 && followedThisRun < maxFollows) {
+        console.log('[twitter-follow] 15-follow cooldown before continuing');
+        await page.waitForTimeout(randomDelay(45000, 70000));
+      } else {
+        await page.waitForTimeout(randomDelay(3500, 7000));
+      }
     }
 
     const refreshed = await context.storageState({ indexedDB: true });
