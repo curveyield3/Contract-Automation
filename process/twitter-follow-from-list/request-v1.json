@@ -1,7 +1,7 @@
 {
   "schemaVersion": "curveyield-twitter-follow-from-list-request-v1",
   "max_follows": 25,
-  "requestedAt": "2026-12-07T23:20:00Z",
-  "reason": "Retry index 45 with visible X security verification checkbox automation",
-  "retry": 8
+  "requestedAt": "2026-12-07T23:24:00Z",
+  "reason": "Retry index 45 with visible X11 checkbox coordinate fallback",
+  "retry": 9
 }
