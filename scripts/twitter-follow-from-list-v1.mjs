@@ -135,6 +135,9 @@ async function profileState(page) {
       /Log in to X|Sign in to X|Create your account|Join X today/i.test(body.slice(0, 3500))) {
     return { kind: 'not_authenticated', url: current };
   }
+  if (/Performing security verification|verifies you are not a bot|Checking your browser|Just a moment/i.test(body.slice(0, 5000))) {
+    return { kind: 'security_verification', url: current, text: body.slice(0, 1200) };
+  }
   if (/rate limit|unable to follow more people|try again later|something went wrong/i.test(body.slice(0, 5000))) {
     return { kind: 'platform_block', url: current, text: body.slice(0, 1200) };
   }
@@ -235,10 +238,12 @@ async function main() {
   chromeProcess.stderr?.on('data', c => { stderr += c.toString(); });
 
   let browser;
+  let activeContext = null;
   try {
     await waitForCdp(port);
     browser = await chromium.connectOverCDP('http://127.0.0.1:' + port);
     const context = await browser.newContext({ storageState: storage, viewport: null });
+    activeContext = context;
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
     page.setDefaultNavigationTimeout(45000);
@@ -272,7 +277,21 @@ async function main() {
 
       await page.goto(target, { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(randomDelay(1800, 3200));
-      const observed = await profileState(page);
+      let observed = await profileState(page);
+      if (observed.kind === 'security_verification') {
+        console.log('[twitter-follow] security verification detected; waiting for X to complete it');
+        const challengeDeadline = Date.now() + 90000;
+        while (Date.now() < challengeDeadline) {
+          await page.waitForTimeout(2500);
+          observed = await profileState(page);
+          if (observed.kind !== 'security_verification') break;
+        }
+        if (observed.kind === 'security_verification') {
+          await page.screenshot({ path: path.join(evidenceDir, 'security-verification-timeout-' + currentIndex + '.png'), fullPage: false }).catch(() => {});
+          throw new Error('X security verification did not clear within 90 seconds at ' + target);
+        }
+        console.log('[twitter-follow] security verification cleared for=' + target);
+      }
 
       if (observed.kind === 'not_authenticated') {
         await page.screenshot({ path: path.join(evidenceDir, 'auth-lost-' + currentIndex + '.png'), fullPage: false }).catch(() => {});
@@ -347,6 +366,10 @@ async function main() {
     await writeJson(path.join(evidenceDir, 'summary.json'), summary);
     console.log('[twitter-follow] result=' + JSON.stringify(summary));
   } finally {
+    if (activeContext) {
+      const refreshed = await activeContext.storageState({ indexedDB: true }).catch(() => null);
+      if (refreshed) await writeJson(refreshedStoragePath, refreshed).catch(() => {});
+    }
     if (browser) await browser.close().catch(() => {});
     if (!chromeProcess.killed) chromeProcess.kill('SIGTERM');
     await sleep(800);
