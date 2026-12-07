@@ -16,7 +16,6 @@ on:
 permissions:
   contents: write
   actions: read
-  id-token: write
 
 concurrency:
   group: twitter-follow-from-list-v1
@@ -28,7 +27,6 @@ jobs:
     timeout-minutes: 45
     env:
       DISPLAY: ':99'
-      HOME_EXIT_NODE: ${{ vars.BROWSER_HOME_EXIT_NODE || '100.112.238.56' }}
       TWITTER_LIST_URL: https://raw.githubusercontent.com/curveyield3/Bots/main/TWITTER/crypto-accounts-ratio-100-to-110.csv
       TWITTER_STORAGE_STATE_PATH: /tmp/twitter-storage-state.json
       TWITTER_MIGRATED_PROGRESS_PATH: /tmp/twitter-migrated-progress.json
@@ -82,21 +80,6 @@ jobs:
           sudo apt-get install -y xvfb openbox xdotool scrot xclip imagemagick
           command -v google-chrome >/dev/null || command -v google-chrome-stable >/dev/null || command -v chromium >/dev/null
 
-      - name: Record direct runner egress
-        shell: bash
-        run: |
-          set -euo pipefail
-          direct="$(curl -fsS --max-time 15 https://api.ipify.org)"
-          test -n "$direct"
-          printf '%s' "$direct" | sha256sum | awk '{print "DIRECT_EGRESS_HASH="$1}' >> "$GITHUB_ENV"
-
-      - name: Connect runner to tailnet
-        uses: ./.github/actions/connect-browser-tailnet-oidc
-        with:
-          client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          tag: tag:audit-browser
-          ping: ${{ env.HOME_EXIT_NODE }}
-
       - name: Start visible browser desktop
         shell: bash
         run: |
@@ -110,24 +93,6 @@ jobs:
           xdpyinfo -display :99 >/dev/null 2>&1 || { cat /tmp/twitter-follow-xvfb.log || true; exit 1; }
           DISPLAY=:99 openbox >/tmp/twitter-follow-openbox.log 2>&1 &
           echo $! >/tmp/twitter-follow-openbox.pid
-
-      - name: Route visible Chrome through home exit node
-        shell: bash
-        run: |
-          set -euo pipefail
-          timeout -k 3s 10s tailscale status
-          timeout -k 5s 20s sudo tailscale set --exit-node="$HOME_EXIT_NODE"
-          changed=false
-          for i in {1..10}; do
-            current="$(curl -fsS --connect-timeout 3 --max-time 5 https://api.ipify.org || true)"
-            if [ -n "$current" ]; then
-              current_hash="$(printf '%s' "$current" | sha256sum | awk '{print $1}')"
-              if [ "$current_hash" != "$DIRECT_EGRESS_HASH" ]; then changed=true; break; fi
-            fi
-            sleep 2
-          done
-          [ "$changed" = true ] || { echo "::error::Tailscale exit node did not change runner egress."; exit 1; }
-          echo "HOME_EXIT_EGRESS_ACTIVE=true"
 
       - name: Load saved Twitter browser state and migration progress
         env:
@@ -176,13 +141,6 @@ jobs:
           done
           echo "::error::Could not persist Twitter follow progress after three attempts"
           exit 1
-
-      - name: Disable home exit node
-        if: always()
-        shell: bash
-        run: |
-          set +e
-          sudo tailscale set --exit-node=""
 
       - name: Cleanup visible browser desktop
         if: always()
