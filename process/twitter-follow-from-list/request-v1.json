@@ -1,0 +1,6 @@
+{
+  "schemaVersion": "curveyield-twitter-follow-from-list-request-v1",
+  "max_follows": 25,
+  "requestedAt": "2026-12-07T22:25:20Z",
+  "reason": "Migrate FOLLOW FROM LIST from Cloudflare Browser Run to Contract-Automation visible Chrome workflow"
+}
