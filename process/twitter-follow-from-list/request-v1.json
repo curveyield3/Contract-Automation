@@ -1,7 +1,7 @@
 {
   "schemaVersion": "curveyield-twitter-follow-from-list-request-v1",
   "max_follows": 25,
-  "requestedAt": "2026-12-07T22:49:30Z",
-  "reason": "Resume from index 15; continue past a bounded unconfirmed-follow retry",
-  "retry": 6
+  "requestedAt": "2026-12-07T23:16:00Z",
+  "reason": "Replace pathological throttled session with two-consecutive-refusal stop guard",
+  "retry": 7
 }
