@@ -1,0 +1,218 @@
+name: Twitter Follow From List v1
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_follows:
+        description: Maximum new follows in this browser session
+        required: true
+        default: "25"
+        type: string
+  push:
+    branches: [main]
+    paths:
+      - 'process/twitter-follow-from-list/request-v1.json'
+
+permissions:
+  contents: write
+  actions: read
+  id-token: write
+
+concurrency:
+  group: twitter-follow-from-list-v1
+  cancel-in-progress: false
+
+jobs:
+  follow:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      DISPLAY: ':99'
+      HOME_EXIT_NODE: ${{ vars.BROWSER_HOME_EXIT_NODE || '100.112.238.56' }}
+      TWITTER_LIST_URL: https://raw.githubusercontent.com/curveyield3/Bots/main/TWITTER/crypto-accounts-ratio-100-to-110.csv
+      TWITTER_STORAGE_STATE_PATH: /tmp/twitter-storage-state.json
+      TWITTER_MIGRATED_PROGRESS_PATH: /tmp/twitter-migrated-progress.json
+      TWITTER_PROGRESS_PATH: process/twitter-follow-from-list/state-v1.json
+      TWITTER_PROGRESS_OUTPUT_PATH: /tmp/twitter-follow-state-v1.json
+      TWITTER_REFRESHED_STORAGE_PATH: /tmp/twitter-storage-state-refreshed.json
+      TWITTER_EVIDENCE_DIR: /tmp/twitter-follow-evidence-v1
+
+    steps:
+      - name: Checkout trusted Contract-Automation
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Resolve requested session size
+        id: request
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_MAX_FOLLOWS: ${{ inputs.max_follows }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            request='process/twitter-follow-from-list/request-v1.json'
+            test -s "$request"
+            max_follows="$(jq -r '.max_follows // 25' "$request")"
+          else
+            max_follows="$DISPATCH_MAX_FOLLOWS"
+          fi
+          [[ "$max_follows" =~ ^[0-9]+$ ]] && [ "$max_follows" -ge 1 ] && [ "$max_follows" -le 50 ] || {
+            echo "::error::max_follows must be an integer from 1 through 50"
+            exit 1
+          }
+          echo "MAX_FOLLOWS=$max_follows" >> "$GITHUB_ENV"
+          echo "max_follows=$max_follows" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up isolated browser-agent runtime
+        uses: ./.github/actions/setup-browser-agent-runtime
+
+      - name: Install visible desktop helpers
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb openbox xdotool scrot xclip imagemagick
+          command -v google-chrome >/dev/null || command -v google-chrome-stable >/dev/null || command -v chromium >/dev/null
+
+      - name: Record direct runner egress
+        shell: bash
+        run: |
+          set -euo pipefail
+          direct="$(curl -fsS --max-time 15 https://api.ipify.org)"
+          test -n "$direct"
+          printf '%s' "$direct" | sha256sum | awk '{print "DIRECT_EGRESS_HASH="$1}' >> "$GITHUB_ENV"
+
+      - name: Connect runner to tailnet
+        uses: ./.github/actions/connect-browser-tailnet-oidc
+        with:
+          client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          tag: tag:audit-browser
+          ping: ${{ env.HOME_EXIT_NODE }}
+
+      - name: Start visible browser desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          Xvfb :99 -screen 0 1920x1080x24 -ac +extension RANDR >/tmp/twitter-follow-xvfb.log 2>&1 &
+          echo $! >/tmp/twitter-follow-xvfb.pid
+          for i in {1..20}; do
+            xdpyinfo -display :99 >/dev/null 2>&1 && break
+            sleep 1
+          done
+          xdpyinfo -display :99 >/dev/null 2>&1 || { cat /tmp/twitter-follow-xvfb.log || true; exit 1; }
+          DISPLAY=:99 openbox >/tmp/twitter-follow-openbox.log 2>&1 &
+          echo $! >/tmp/twitter-follow-openbox.pid
+
+      - name: Route visible Chrome through home exit node
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout -k 3s 10s tailscale status
+          timeout -k 5s 20s sudo tailscale set --exit-node="$HOME_EXIT_NODE"
+          changed=false
+          for i in {1..10}; do
+            current="$(curl -fsS --connect-timeout 3 --max-time 5 https://api.ipify.org || true)"
+            if [ -n "$current" ]; then
+              current_hash="$(printf '%s' "$current" | sha256sum | awk '{print $1}')"
+              if [ "$current_hash" != "$DIRECT_EGRESS_HASH" ]; then changed=true; break; fi
+            fi
+            sleep 2
+          done
+          [ "$changed" = true ] || { echo "::error::Tailscale exit node did not change runner egress."; exit 1; }
+          echo "HOME_EXIT_EGRESS_ACTIVE=true"
+
+      - name: Load saved Twitter browser state and migration progress
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --location --post301 --post302 --fail-with-body --silent --show-error --max-time 45             -X POST             -H "Authorization: Bearer $GH_TOKEN"             -H "X-GitHub-Run-Id: $GITHUB_RUN_ID"             -H 'Accept: application/json'             'https://auto.jamesnexus9999.workers.dev/api/twitter/browser-state'             -o /tmp/twitter-state-export.json
+          jq -e '.storageState.cookies|type=="array"' /tmp/twitter-state-export.json >/dev/null
+          jq -e '.storageState.origins|type=="array"' /tmp/twitter-state-export.json >/dev/null
+          jq '.storageState' /tmp/twitter-state-export.json > "$TWITTER_STORAGE_STATE_PATH"
+          jq '.followState // {}' /tmp/twitter-state-export.json > "$TWITTER_MIGRATED_PROGRESS_PATH"
+          chmod 600 "$TWITTER_STORAGE_STATE_PATH" "$TWITTER_MIGRATED_PROGRESS_PATH"
+          echo "[twitter-follow] private saved state loaded; cookie values are not printed"
+
+      - name: Follow next profiles from canonical list
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/twitter-follow-from-list-v1.mjs
+
+      - name: Persist durable follow progress
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -s "$TWITTER_PROGRESS_OUTPUT_PATH" ]; then
+            echo "[twitter-follow] no progress file produced"
+            exit 0
+          fi
+          mkdir -p "$(dirname "$TWITTER_PROGRESS_PATH")"
+          cp "$TWITTER_PROGRESS_OUTPUT_PATH" "$TWITTER_PROGRESS_PATH"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add "$TWITTER_PROGRESS_PATH"
+          if git diff --cached --quiet; then
+            echo "[twitter-follow] progress unchanged"
+            exit 0
+          fi
+          git commit -m "Update Twitter follow-from-list progress"
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then exit 0; fi
+            git pull --rebase origin main
+          done
+          echo "::error::Could not persist Twitter follow progress after three attempts"
+          exit 1
+
+      - name: Disable home exit node
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          sudo tailscale set --exit-node=""
+
+      - name: Cleanup visible browser desktop
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          [ -f /tmp/twitter-follow-openbox.pid ] && kill "$(cat /tmp/twitter-follow-openbox.pid)" 2>/dev/null
+          [ -f /tmp/twitter-follow-xvfb.pid ] && kill "$(cat /tmp/twitter-follow-xvfb.pid)" 2>/dev/null
+
+      - name: Upload browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: twitter-follow-from-list-${{ github.run_id }}
+          path: |
+            /tmp/twitter-follow-evidence-v1/
+            /tmp/twitter-follow-state-v1.json
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Session summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Twitter Follow From List"
+            echo "- requested new follows: $MAX_FOLLOWS"
+            if [ -s /tmp/twitter-follow-evidence-v1/summary.json ]; then
+              echo "- result: `$(jq -c . /tmp/twitter-follow-evidence-v1/summary.json)`"
+            elif [ -s /tmp/twitter-follow-evidence-v1/failure.json ]; then
+              echo "- failure: `$(jq -c . /tmp/twitter-follow-evidence-v1/failure.json)`"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
