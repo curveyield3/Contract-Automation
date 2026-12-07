@@ -1,7 +1,7 @@
 {
   "schemaVersion": "curveyield-twitter-follow-from-list-request-v1",
   "max_follows": 25,
-  "requestedAt": "2026-12-07T22:39:30Z",
-  "reason": "Verify repo-only encrypted Twitter browser state workflow",
-  "retry": 4
+  "requestedAt": "2026-12-07T22:46:00Z",
+  "reason": "Resume from recovered index 15 after durable-state persistence fix",
+  "retry": 5
 }
