@@ -27,6 +27,8 @@ jobs:
     timeout-minutes: 45
     env:
       DISPLAY: ':99'
+      CHATGPT_STORAGE_STATE_B64: ${{ secrets.CHATGPT_STORAGE_STATE_B64 }}
+      TWITTER_ENCRYPTED_STATE_PATH: process/twitter-follow-from-list/twitter-session-state-v1.enc.json
       TWITTER_LIST_URL: https://raw.githubusercontent.com/curveyield3/Bots/main/TWITTER/crypto-accounts-ratio-100-to-110.csv
       TWITTER_STORAGE_STATE_PATH: /tmp/twitter-storage-state.json
       TWITTER_MIGRATED_PROGRESS_PATH: /tmp/twitter-migrated-progress.json
@@ -94,19 +96,31 @@ jobs:
           DISPLAY=:99 openbox >/tmp/twitter-follow-openbox.log 2>&1 &
           echo $! >/tmp/twitter-follow-openbox.pid
 
-      - name: Load saved Twitter browser state and migration progress
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Load encrypted Twitter browser state from repository
         shell: bash
         run: |
           set -euo pipefail
-          curl --location --post301 --post302 --fail-with-body --silent --show-error --max-time 45             -X POST             -H "Authorization: Bearer $GH_TOKEN"             -H "X-GitHub-Run-Id: $GITHUB_RUN_ID"             -H 'Accept: application/json'             'https://auto.jamesnexus9999.workers.dev/api/twitter/browser-state'             -o /tmp/twitter-state-export.json
-          jq -e '.storageState.cookies|type=="array"' /tmp/twitter-state-export.json >/dev/null
-          jq -e '.storageState.origins|type=="array"' /tmp/twitter-state-export.json >/dev/null
-          jq '.storageState' /tmp/twitter-state-export.json > "$TWITTER_STORAGE_STATE_PATH"
-          jq '.followState // {}' /tmp/twitter-state-export.json > "$TWITTER_MIGRATED_PROGRESS_PATH"
-          chmod 600 "$TWITTER_STORAGE_STATE_PATH" "$TWITTER_MIGRATED_PROGRESS_PATH"
-          echo "[twitter-follow] private saved state loaded; cookie values are not printed"
+          [ -n "$CHATGPT_STORAGE_STATE_B64" ] || { echo "::error::CHATGPT_STORAGE_STATE_B64 is required to decrypt Twitter state"; exit 1; }
+          test -s "$TWITTER_ENCRYPTED_STATE_PATH"
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs/promises';
+          import {
+            deriveSessionStateKeyB64,
+            loadEncryptedSessionState
+          } from './scripts/browser-session-state-v1.mjs';
+
+          const keyB64 = deriveSessionStateKeyB64({
+            bootstrapStateB64: process.env.CHATGPT_STORAGE_STATE_B64 || ''
+          });
+          const storage = await loadEncryptedSessionState({
+            encryptedSessionPath: process.env.TWITTER_ENCRYPTED_STATE_PATH,
+            keyB64
+          });
+          if (!storage) throw new Error('Encrypted Twitter browser state could not be decrypted');
+          await fs.writeFile(process.env.TWITTER_STORAGE_STATE_PATH, JSON.stringify(storage), { mode: 0o600 });
+          await fs.writeFile(process.env.TWITTER_MIGRATED_PROGRESS_PATH, '{}\n', { mode: 0o600 });
+          console.log('[twitter-follow] encrypted repo browser state loaded; cookie values are not printed');
+          NODE
 
       - name: Follow next profiles from canonical list
         shell: bash
@@ -114,32 +128,59 @@ jobs:
           set -euo pipefail
           node scripts/twitter-follow-from-list-v1.mjs
 
-      - name: Persist durable follow progress
+      - name: Persist durable follow progress and refreshed encrypted session
         if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ ! -s "$TWITTER_PROGRESS_OUTPUT_PATH" ]; then
+          changed=false
+
+          if [ -s "$TWITTER_PROGRESS_OUTPUT_PATH" ]; then
+            mkdir -p "$(dirname "$TWITTER_PROGRESS_PATH")"
+            cp "$TWITTER_PROGRESS_OUTPUT_PATH" "$TWITTER_PROGRESS_PATH"
+            changed=true
+          else
             echo "[twitter-follow] no progress file produced"
-            exit 0
           fi
-          mkdir -p "$(dirname "$TWITTER_PROGRESS_PATH")"
-          cp "$TWITTER_PROGRESS_OUTPUT_PATH" "$TWITTER_PROGRESS_PATH"
+
+          if [ -s "$TWITTER_REFRESHED_STORAGE_PATH" ]; then
+            [ -n "$CHATGPT_STORAGE_STATE_B64" ] || { echo "::error::CHATGPT_STORAGE_STATE_B64 is required to encrypt refreshed Twitter state"; exit 1; }
+            node --input-type=module <<'NODE'
+            import fs from 'node:fs/promises';
+            import {
+              deriveSessionStateKeyB64,
+              saveEncryptedSessionState
+            } from './scripts/browser-session-state-v1.mjs';
+
+            const storage = JSON.parse(await fs.readFile(process.env.TWITTER_REFRESHED_STORAGE_PATH, 'utf8'));
+            const keyB64 = deriveSessionStateKeyB64({
+              bootstrapStateB64: process.env.CHATGPT_STORAGE_STATE_B64 || ''
+            });
+            await saveEncryptedSessionState({
+              encryptedSessionPath: process.env.TWITTER_ENCRYPTED_STATE_PATH,
+              keyB64,
+              storage
+            });
+            console.log('[twitter-follow] refreshed browser state encrypted into repository file');
+            NODE
+            changed=true
+          fi
+
+          [ "$changed" = true ] || exit 0
+
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add "$TWITTER_PROGRESS_PATH"
+          git add "$TWITTER_PROGRESS_PATH" "$TWITTER_ENCRYPTED_STATE_PATH"
           if git diff --cached --quiet; then
-            echo "[twitter-follow] progress unchanged"
+            echo "[twitter-follow] durable state unchanged"
             exit 0
           fi
-          git commit -m "Update Twitter follow-from-list progress"
+          git commit -m "Update Twitter follow-from-list durable state"
           for attempt in 1 2 3; do
             if git push origin HEAD:main; then exit 0; fi
             git pull --rebase origin main
           done
-          echo "::error::Could not persist Twitter follow progress after three attempts"
+          echo "::error::Could not persist Twitter durable state after three attempts"
           exit 1
 
       - name: Cleanup visible browser desktop
