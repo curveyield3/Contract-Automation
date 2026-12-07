@@ -1,11 +1,12 @@
 {
   "version": 1,
   "sourceUrl": "https://raw.githubusercontent.com/curveyield3/Bots/main/TWITTER/crypto-accounts-ratio-100-to-110.csv",
-  "nextIndex": 15,
-  "nextUrl": "https://x.com/PuffyPoodle6",
-  "followedCount": 15,
+  "nextIndex": 45,
+  "nextUrl": "https://x.com/NextGenRichard",
+  "followedCount": 26,
   "alreadyFollowingSkipped": 0,
-  "lastSuccessfulUrl": "https://x.com/yanethbal",
+  "lastSuccessfulUrl": "https://x.com/MasumOnchain",
   "completed": false,
-  "updatedAt": "2026-12-07T22:39:09.402Z"
+  "updatedAt": "2026-12-07T23:14:30.163Z",
+  "failedFollowSkipped": 19
 }
