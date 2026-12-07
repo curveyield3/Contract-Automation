@@ -345,7 +345,15 @@ async function main() {
       }
       if (!confirmed) {
         await page.screenshot({ path: path.join(evidenceDir, 'follow-not-confirmed-' + currentIndex + '.png'), fullPage: false }).catch(() => {});
-        throw new Error('Follow click was not confirmed after one cooldown retry at ' + target);
+        state.failedFollowSkipped = Number(state.failedFollowSkipped || 0) + 1;
+        state.nextIndex = currentIndex + 1;
+        state.nextUrl = urls[state.nextIndex] || null;
+        state.completed = state.nextIndex >= urls.length;
+        state.updatedAt = new Date().toISOString();
+        await writeJson(outputProgressPath, state);
+        console.log('[twitter-follow] unconfirmed-follow skip=' + target + ' failedSkipCount=' + state.failedFollowSkipped);
+        await page.waitForTimeout(randomDelay(15000, 25000));
+        continue;
       }
 
       followedThisRun += 1;
