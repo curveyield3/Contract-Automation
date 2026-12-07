@@ -1,0 +1,100 @@
+name: Migrate Twitter Browser State To Repo v1
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'process/twitter-follow-from-list/migrate-request-v1.json'
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CHATGPT_STORAGE_STATE_B64: ${{ secrets.CHATGPT_STORAGE_STATE_B64 }}
+      TWITTER_ENCRYPTED_STATE_PATH: process/twitter-follow-from-list/twitter-session-state-v1.enc.json
+      TWITTER_PROGRESS_PATH: process/twitter-follow-from-list/state-v1.json
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify encryption bootstrap secret
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -n "$CHATGPT_STORAGE_STATE_B64" ] || { echo "::error::CHATGPT_STORAGE_STATE_B64 is required for encrypted repo state"; exit 1; }
+
+      - name: Fetch current Twitter state once from Auto
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --location --post301 --post302 --fail-with-body --silent --show-error --max-time 45 \
+            -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "X-GitHub-Run-Id: $GITHUB_RUN_ID" \
+            -H 'Accept: application/json' \
+            'https://auto.jamesnexus9999.workers.dev/api/twitter/browser-state' \
+            -o /tmp/twitter-state-export.json
+          jq -e '.storageState.cookies|type=="array"' /tmp/twitter-state-export.json >/dev/null
+          jq -e '.storageState.origins|type=="array"' /tmp/twitter-state-export.json >/dev/null
+          jq '.storageState' /tmp/twitter-state-export.json > /tmp/twitter-storage-state.json
+          jq '.followState // {}' /tmp/twitter-state-export.json > /tmp/twitter-follow-state.json
+          chmod 600 /tmp/twitter-storage-state.json /tmp/twitter-follow-state.json
+          echo "[twitter-state-migrate] fetched current state without printing cookie values"
+
+      - name: Encrypt state into repository file
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$TWITTER_ENCRYPTED_STATE_PATH")"
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs/promises';
+          import {
+            deriveSessionStateKeyB64,
+            saveEncryptedSessionState
+          } from './scripts/browser-session-state-v1.mjs';
+
+          const bootstrap = process.env.CHATGPT_STORAGE_STATE_B64 || '';
+          const keyB64 = deriveSessionStateKeyB64({ bootstrapStateB64: bootstrap });
+          if (!keyB64) throw new Error('Could not derive encrypted session-state key');
+
+          const storage = JSON.parse(await fs.readFile('/tmp/twitter-storage-state.json', 'utf8'));
+          await saveEncryptedSessionState({
+            encryptedSessionPath: process.env.TWITTER_ENCRYPTED_STATE_PATH,
+            keyB64,
+            storage
+          });
+          console.log('[twitter-state-migrate] encrypted Twitter browser state written');
+          NODE
+
+          if jq -e 'type=="object" and length>0' /tmp/twitter-follow-state.json >/dev/null; then
+            cp /tmp/twitter-follow-state.json "$TWITTER_PROGRESS_PATH"
+          fi
+
+      - name: Commit encrypted state
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add "$TWITTER_ENCRYPTED_STATE_PATH"
+          [ -f "$TWITTER_PROGRESS_PATH" ] && git add "$TWITTER_PROGRESS_PATH" || true
+          git diff --cached --quiet && { echo "::error::Migration produced no repository changes"; exit 1; }
+          git commit -m "Install encrypted Twitter browser state v1"
+          git push origin HEAD:main
+          echo "[twitter-state-migrate] encrypted state committed to repository"
