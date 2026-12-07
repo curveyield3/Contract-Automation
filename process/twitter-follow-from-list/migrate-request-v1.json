@@ -1,6 +1,8 @@
 {
   "schemaVersion": "curveyield-twitter-state-migrate-v1",
-  "requestedAt": "2026-12-07T22:35:30Z",
+  "requestedAt": "2026-12-07T22:36:40Z",
   "source": "auto-browser-state-v1/twitter-auth-v1.json",
-  "destination": "process/twitter-follow-from-list/twitter-session-state-v1.enc.json"
+  "destination": "process/twitter-follow-from-list/twitter-session-state-v1.enc.json",
+  "retry": 2,
+  "reason": "Retry after temporary Auto export bridge became live"
 }
