@@ -128,6 +128,26 @@ async function humanPointerClick(page, locator) {
   await page.waitForTimeout(randomDelay(600, 1100));
 }
 
+async function clickSecurityVerification(page) {
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    for (const frame of page.frames()) {
+      const candidates = [
+        frame.getByRole('checkbox', { name: /verify you are human/i }).first(),
+        frame.locator('input[type="checkbox"]').first(),
+        frame.getByText(/verify you are human/i).first()
+      ];
+      for (const candidate of candidates) {
+        if (!(await candidate.isVisible().catch(() => false))) continue;
+        await humanPointerClick(page, candidate);
+        console.log('[twitter-follow] clicked visible security-verification control');
+        return true;
+      }
+    }
+    await page.waitForTimeout(500);
+  }
+  return false;
+}
+
 async function profileState(page) {
   const current = page.url();
   const body = await page.locator('body').innerText().catch(() => '');
@@ -280,16 +300,18 @@ async function main() {
       await page.waitForTimeout(randomDelay(1800, 3200));
       let observed = await profileState(page);
       if (observed.kind === 'security_verification') {
-        console.log('[twitter-follow] security verification detected; waiting for X to complete it');
+        console.log('[twitter-follow] security verification detected; attempting visible checkbox once');
+        const clicked = await clickSecurityVerification(page);
+        console.log('[twitter-follow] security verification control found=' + clicked);
         const challengeDeadline = Date.now() + 90000;
         while (Date.now() < challengeDeadline) {
-          await page.waitForTimeout(2500);
+          await page.waitForTimeout(1500);
           observed = await profileState(page);
           if (observed.kind !== 'security_verification') break;
         }
         if (observed.kind === 'security_verification') {
           await page.screenshot({ path: path.join(evidenceDir, 'security-verification-timeout-' + currentIndex + '.png'), fullPage: false }).catch(() => {});
-          throw new Error('X security verification did not clear within 90 seconds at ' + target);
+          throw new Error('X security verification did not clear within 90 seconds after visible verification attempt at ' + target);
         }
         console.log('[twitter-follow] security verification cleared for=' + target);
       }
