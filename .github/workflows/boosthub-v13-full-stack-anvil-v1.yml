@@ -9,6 +9,7 @@ on:
       - 'github-native-sim/omni-router-fork-v1/**'
       - 'github-native-sim/ethereum-market-deployment-v1/request_v1.json'
       - 'github-native-sim/ethereum-market-deployment-v1/request_v2.json'
+      - 'github-native-sim/ethereum-market-deployment-v1/request_v3.json'
       - 'github-native-sim/ethereum-market-deployment-v1/run_v1.cjs'
       - 'github-native-sim/ethereum-market-deployment-v1/llama_v1.cjs'
   workflow_dispatch:
@@ -167,7 +168,7 @@ jobs:
           : "${RPC_ETHEREUM:?Missing RPC_ETHEREUM}"
           mkdir -p "$RUNNER_TEMP/market-evidence"
           exec 3> >(tee "$RUNNER_TEMP/market-evidence/preflight.log")
-          original=github-native-sim/ethereum-market-deployment-v1/request_v2.json
+          original=github-native-sim/ethereum-market-deployment-v1/request_v3.json
           block=$(jq -er .block "$original")
           hash=$(jq -er .blockHash "$original")
           chain=$(timeout 30s cast chain-id --rpc-url "$RPC_ETHEREUM")
@@ -200,21 +201,8 @@ jobs:
           for i in $(seq 1 60); do if [ "$(timeout 5s cast chain-id --rpc-url http://127.0.0.1:8545 2>/dev/null || true)" = 1 ]; then break; fi; sleep 2; done
           test "$(rpc_block_hash "$block" http://127.0.0.1:8545)" = "$hash"
           unset RPC_ETHEREUM
-          sourcebase="https://raw.githubusercontent.com/curveyield3/Smart-Contracts/3c250e8d72acaa9d0e44a16af7b0c6b42a971942/Markets/Custom%20Deployed%20Market%20Contracts/ethereum"
-          curl --fail --location --retry 3 --max-time 60 "$sourcebase/sources/CysdCRVOracleAndRateCalculator_v1.sol" -o "$RUNNER_TEMP/cysdcrv-oracle.sol"
-          curl --fail --location --retry 3 --max-time 60 "$sourcebase/build-inputs/HyperbolicDynamicMP_verified_v1.json" -o "$RUNNER_TEMP/llama-policy.json"
-          python3 -m venv "$RUNNER_TEMP/llama-vyper"
-          "$RUNNER_TEMP/llama-vyper/bin/pip" install --disable-pip-version-check vyper==0.4.3
-          "$RUNNER_TEMP/llama-vyper/bin/vyper-json" "$RUNNER_TEMP/llama-policy.json" > "$RUNNER_TEMP/llama-policy-artifact.json"
-          export MARKET_PLAN="$RUNNER_TEMP/market-evidence/market-plan_v1.json"
-          export TWO_RESULT="$RUNNER_TEMP/market-evidence/two-batches_v1.json"
-          PLAN_ONLY=1 node github-native-sim/ethereum-market-deployment-v1/llama_v1.cjs "$req" "$RUNNER_TEMP/cysdcrv-oracle.sol" "$RUNNER_TEMP/llama-policy-artifact.json" "$MARKET_PLAN"
-          TWO_TRIAL=1 node github-native-sim/ethereum-market-deployment-v1/run_v1.cjs "$req" "$TWO_RESULT" | tee "$RUNNER_TEMP/market-evidence/runner.log"
-          if test "$(jq -r .status "$TWO_RESULT")" = PASS_TWO_BATCHES; then
-            TWO_REPLAY=1 node github-native-sim/ethereum-market-deployment-v1/llama_v1.cjs "$req" "$RUNNER_TEMP/cysdcrv-oracle.sol" "$RUNNER_TEMP/llama-policy-artifact.json" "$RUNNER_TEMP/market-evidence/llama_v1.json" | tee "$RUNNER_TEMP/market-evidence/llama.log"
-          else
-            echo "No exact two-transaction split fits the gas cap"
-          fi
+          TWO_TRIAL=1 node github-native-sim/ethereum-market-deployment-v1/run_v1.cjs "$req" "$RUNNER_TEMP/market-evidence/two-batches_v2.json" | tee "$RUNNER_TEMP/market-evidence/runner.log"
+          test "$(jq -r .status "$RUNNER_TEMP/market-evidence/two-batches_v2.json")" = PASS_TWO_BATCHES
       - name: Retain exact fork evidence
         if: always()
         uses: actions/upload-artifact@v4
