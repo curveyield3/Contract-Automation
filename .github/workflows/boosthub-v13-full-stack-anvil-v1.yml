@@ -8,6 +8,7 @@ on:
       - 'github-native-sim/boosthub-v13-full-stack-v1/**'
       - 'github-native-sim/omni-router-fork-v1/**'
       - 'github-native-sim/ethereum-market-deployment-v1/request_v1.json'
+      - 'github-native-sim/ethereum-market-deployment-v1/request_v2.json'
       - 'github-native-sim/ethereum-market-deployment-v1/run_v1.cjs'
       - 'github-native-sim/ethereum-market-deployment-v1/llama_v1.cjs'
   workflow_dispatch:
@@ -166,7 +167,7 @@ jobs:
           : "${RPC_ETHEREUM:?Missing RPC_ETHEREUM}"
           mkdir -p "$RUNNER_TEMP/market-evidence"
           exec 3> >(tee "$RUNNER_TEMP/market-evidence/preflight.log")
-          original=github-native-sim/ethereum-market-deployment-v1/request_v1.json
+          original=github-native-sim/ethereum-market-deployment-v1/request_v2.json
           block=$(jq -er .block "$original")
           hash=$(jq -er .blockHash "$original")
           chain=$(timeout 30s cast chain-id --rpc-url "$RPC_ETHEREUM")

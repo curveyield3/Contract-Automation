@@ -44,7 +44,7 @@ for(const [t,v] of Object.entries(q.initialBalances))check("Safe initial balance
 for(const [t,v] of Object.entries(q.merkle.roots))check("StakeDAO merkle root "+t,await r(a.stash,"merkleRoot",[t])===v);
 await p.send("anvil_impersonateAccount",[q.owner]);await p.send("anvil_setBalance",[q.owner,toBeHex(100n*10n**18n)]);
 let snap;const before=await accounting();let maintLogs=[];
-for(const batch of q.batches){if(batch.name==="maintenance")snap=await p.send("evm_snapshot",[]);const rec=await execute(batch.to,abiMulti.encodeFunctionData("multiSend",[pack(batch.actions)]),1,"atomic "+batch.name);evidence.runs.push(rec);save();console.log("ATOMIC",batch.name,rec.hash,rec.gas.toString());if(batch.name==="core-2")await coreChecks();if(batch.name==="maintenance")maintLogs=rec.transfers;}
+for(const batch of q.batches){if(batch.name==="maintenance")snap=await p.send("evm_snapshot",[]);const data=abiMulti.encodeFunctionData("multiSend",[pack(batch.actions)]);const rec=await execute(batch.to,data,1,"atomic "+batch.name);if(q.consolidated){(evidence.proposals??=[]).push({safe:q.safe,nonce:q.expectedSafeNonce+evidence.runs.length,to:batch.to,operation:1,value:"0",data,gas:rec.gas});}evidence.runs.push(rec);save();console.log("ATOMIC",batch.name,rec.hash,rec.gas.toString());if(batch.name==="core-2")await coreChecks();if(batch.name==="maintenance")maintLogs=rec.transfers;}
 const after=await accounting();reconcile(before,after,maintLogs,"atomic maintenance");evidence.atomicAccounting={before,after};await maintenanceChecks(before,after,maintLogs);
 if(process.env.MARKET_CONTINUATION==="1"){evidence.status="PASS_CORE_AND_MAINTENANCE_ATOMIC_REPLAY";save();return;}
 check("restore pre-sequence snapshot",await p.send("evm_revert",[snap]));

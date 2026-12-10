@@ -31,7 +31,7 @@ const safeCall=(to,abi,fn,args,label)=>safeExec(to,abi.encodeFunctionData(fn,arg
 async function snapshot(vault,controller,actors){const balances={};for(const t of [crv,a.sdcrv,a.crvv,vault]){balances[t]={};for(const x of actors)balances[t][x]=await bal(t,x)}return{balances,totalAssets:await read(vault,v,"totalAssets"),totalDebt:await read(controller,c,"total_debt")}}
 (async()=>{try{
 check("isolated Ethereum fork",await rpc("eth_chainId",[])==="0x1");
-check("atomic predecessor nonce",await read(q.safe,safe,"nonce")===62n);
+check("atomic predecessor nonce",await read(q.safe,safe,"nonce")===(q.consolidated?59n:62n));
 check("pool token orientation",eq(await read(pool,pi,"coins",[0]),crv)&&eq(await read(pool,pi,"coins",[1]),a.sdcrv));
 const source=fs.readFileSync(process.argv[3],"utf8"),input={language:"Solidity",sources:{"CysdCRVOracleAndRateCalculator_v1.sol":{content:source}},settings:{optimizer:{enabled:true,runs:200},evmVersion:"cancun",outputSelection:{"*":{"*":["abi","evm.bytecode.object","evm.deployedBytecode.object"]}}}};
 const build=JSON.parse(solc.compile(JSON.stringify(input)));check("oracle Solidity compiled",!(build.errors||[]).some(x=>x.severity==="error"),(build.errors||[]).map(x=>x.formattedMessage));
@@ -47,13 +47,23 @@ const A=100n,fee=6n*U/1000n,loan=235n*U/1000n,liq=15n*U/100n,limit=E.MaxUint256;
 const actions=[act(a.createCall,create,"performCreate2",[0,ob,saltO],1),act(a.createCall,create,"performCreate2",[0,policyInit,saltP],1),act(factory,f,"create",[crv,a.crvv,A,fee,loan,liq,oracle,policy,limit])];
 const data=multi.encodeFunctionData("multiSend",[pack(actions)]);
 ev.proposal={safe:q.safe,nonce:62,to:a.multi,operation:1,value:"0",data,actions,factoryNonce,marketCount:count,oracle,policy,predController,parameters:{A,fee,loan,liq,targetUtilization:91n*U/100n,low,high,limit}};save();
+let receipt;
+if(q.consolidated){
+ ev.proposals=[{safe:q.safe,nonce:59,to:a.multi,operation:1,value:"0",data,actions}];save();
+ receipt=await safeExec(a.multi,data,1,"consolidated oracle, policy and permissionless market");
+ ev.proposals[0].gas=BigInt(receipt.gasUsed);save();
+ check("oracle deployment",await rpc("eth_getCode",[oracle,"latest"])!=="0x");
+ check("oracle initial price",await read(oracle,o,"price")>0n);
+}else{
 const oracleData=multi.encodeFunctionData("multiSend",[pack(actions.slice(0,1))]);
 const remainingData=multi.encodeFunctionData("multiSend",[pack(actions.slice(1))]);
 ev.proposals=[{safe:q.safe,nonce:62,to:a.multi,operation:1,value:"0",data:oracleData,actions:actions.slice(0,1)},{safe:q.safe,nonce:63,to:a.multi,operation:1,value:"0",data:remainingData,actions:actions.slice(1)}];save();
 await safeExec(a.multi,oracleData,1,"deploy price and rate oracle");
 check("oracle deployment",await rpc("eth_getCode",[oracle,"latest"])!=="0x");
 check("oracle initial price",await read(oracle,o,"price")>0n);
-const receipt=await safeExec(a.multi,remainingData,1,"deploy policy and permissionless market");
+receipt=await safeExec(a.multi,remainingData,1,"deploy policy and permissionless market");
+
+}
 const evt=receipt.logs.filter(l=>eq(l.address,factory)).map(l=>{try{return f.parseLog(l)}catch{return null}}).find(x=>x?.name==="NewVault");check("market registration event",!!evt);
 const {vault,controller,amm}=evt.args;ev.market={vault,controller,amm,oracle,policy};save();
 check("controller predicted exactly",eq(controller,predController));
