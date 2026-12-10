@@ -1,0 +1,62 @@
+name: OnlyBoost YearnSidecar qualification
+on:
+  push:
+    branches: [yearn-sidecar-qualification]
+    paths:
+      - '.github/workflows/onlyboost-yearn-sidecar-verify.yml'
+permissions:
+  contents: read
+concurrency:
+  group: onlyboost-yearn-sidecar-qualification
+  cancel-in-progress: false
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: curveyield3/Smart-Contracts
+          ref: 6549350c81b57d15164288d255e61b7125a81e53
+          persist-credentials: false
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+      - name: Install pinned test dependency and compile exact candidate
+        working-directory: OnlyBoost/strategies
+        run: |
+          set -euo pipefail
+          forge --version
+          forge install --no-git foundry-rs/forge-std@0258fe875e1d8e207c1eb7175e542ea32356773c
+          forge build --sizes
+          forge inspect YearnSidecar abi
+          forge inspect YearnSidecar bytecode > "$RUNNER_TEMP/yearn-creation.txt"
+          forge inspect YearnSidecar deployedBytecode > "$RUNNER_TEMP/yearn-runtime.txt"
+          for part in creation runtime; do
+            v=$(tr -d '\n\r' < "$RUNNER_TEMP/yearn-$part.txt")
+            v=${v#0x}
+            echo "YEARN_${part}_BYTES=$(("${#v}"/2))"
+          done
+      - name: Verify pinned live Ethereum state and execute on isolated Anvil
+        working-directory: OnlyBoost/strategies
+        env:
+          RPC_ETHEREUM: ${{ secrets.RPC_ETHEREUM }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${RPC_ETHEREUM:?Missing authenticated RPC_ETHEREUM in Contract-Automation}"
+          test "$(cast chain-id --rpc-url "$RPC_ETHEREUM")" = 1
+          BLOCK=26580698
+          HASH=0x415e8f8d2fdbf714bc85740ba5e8f31d991ae2bf7b4c0f991ffd922bb4cc3e11
+          test "$(cast block "$BLOCK" --rpc-url "$RPC_ETHEREUM" --json | jq -r '.hash')" = "$HASH"
+          anvil --fork-url "$RPC_ETHEREUM" --fork-block-number "$BLOCK" --chain-id 1 --port 8545 --silent > "$RUNNER_TEMP/yearn-anvil.log" 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+          LOCAL=http://127.0.0.1:8545
+          for i in $(seq 1 30); do
+            if cast chain-id --rpc-url "$LOCAL" >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          test "$(cast chain-id --rpc-url "$LOCAL")" = 1
+          test "$(cast block "$BLOCK" --rpc-url "$LOCAL" --json | jq -r '.hash')" = "$HASH"
+          forge test --fork-url "$LOCAL" --fork-block-number "$BLOCK" --match-path test/YearnSidecarFork.t.sol -vvv
