@@ -2,11 +2,13 @@ name: BoostHub v13 Full Deployment Ethereum and Fraxtal Anvil v1
 
 on:
   push:
-    branches: [main]
+    branches: [main, ethereum-market-deployment-v1]
     paths:
       - '.github/workflows/boosthub-v13-full-stack-anvil-v1.yml'
       - 'github-native-sim/boosthub-v13-full-stack-v1/**'
       - 'github-native-sim/omni-router-fork-v1/**'
+      - 'github-native-sim/ethereum-market-deployment-v1/request_v1.json'
+      - 'github-native-sim/ethereum-market-deployment-v1/run_v1.cjs'
   workflow_dispatch:
     inputs:
       simulation_target:
@@ -19,12 +21,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: boosthub-v13-full-deploy
+  group: ${{ github.ref_name == 'ethereum-market-deployment-v1' && 'ethereum-market-deployment-v1' || 'boosthub-v13-full-deploy' }}
   cancel-in-progress: true
 
 jobs:
   full-deployment:
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.simulation_target != 'omni-router') || (github.event_name == 'push' && !contains(github.event.head_commit.message, '[omni-router-fork]')) }}
+    if: ${{ github.ref_name != 'ethereum-market-deployment-v1' && ((github.event_name == 'workflow_dispatch' && inputs.simulation_target != 'omni-router') || (github.event_name == 'push' && !contains(github.event.head_commit.message, '[omni-router-fork]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -79,7 +81,7 @@ jobs:
           done
 
   omni-router-mainnet-fork:
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.simulation_target == 'omni-router') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[omni-router-fork]')) }}
+    if: ${{ github.ref_name != 'ethereum-market-deployment-v1' && ((github.event_name == 'workflow_dispatch' && inputs.simulation_target == 'omni-router') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[omni-router-fork]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -138,3 +140,49 @@ jobs:
           path: omni-router-fork-output-v1/
           if-no-files-found: warn
           retention-days: 30
+
+  ethereum-market-deployment-fork:
+    if: ${{ github.event_name == 'push' && github.ref_name == 'ethereum-market-deployment-v1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+      - name: Run exact Safe batches on a pinned isolated Ethereum fork
+        shell: bash
+        env:
+          RPC_ETHEREUM: ${{ secrets.RPC_ETHEREUM }}
+        run: |
+          set -euo pipefail
+          : "${RPC_ETHEREUM:?Missing RPC_ETHEREUM}"
+          req=github-native-sim/ethereum-market-deployment-v1/request_v1.json
+          block=$(jq -er .block "$req")
+          hash=$(jq -er .blockHash "$req")
+          test "$(timeout 30s cast chain-id --rpc-url "$RPC_ETHEREUM")" = 1
+          test "$(timeout 30s cast block "$block" --rpc-url "$RPC_ETHEREUM" --json | jq -er .hash)" = "$hash"
+          mkdir -p "$RUNNER_TEMP/market-evidence"
+          npm install --prefix "$RUNNER_TEMP/market-deps" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund ethers@6.15.0
+          export ETHERS_PATH="$RUNNER_TEMP/market-deps/node_modules/ethers"
+          anvil --host 127.0.0.1 --port 8545 --chain-id 1 --fork-url "$RPC_ETHEREUM" --fork-block-number "$block" --silent > "$RUNNER_TEMP/market-evidence/anvil.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do if [ "$(timeout 5s cast chain-id --rpc-url http://127.0.0.1:8545 2>/dev/null || true)" = 1 ]; then break; fi; sleep 2; done
+          test "$(timeout 20s cast block "$block" --rpc-url http://127.0.0.1:8545 --json | jq -er .hash)" = "$hash"
+          unset RPC_ETHEREUM
+          node github-native-sim/ethereum-market-deployment-v1/run_v1.cjs "$req" "$RUNNER_TEMP/market-evidence/result_v1.json" | tee "$RUNNER_TEMP/market-evidence/runner.log"
+      - name: Retain exact fork evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ethereum-market-deployment-v1-${{ github.run_id }}
+          path: ${{ runner.temp }}/market-evidence/
+          if-no-files-found: error
+          retention-days: 14
