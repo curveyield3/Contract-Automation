@@ -139,15 +139,15 @@ async function gateway(){
 
 // Optional bounded lease-development mode. Never exposes a public RPC tunnel.
 // Compile exact source plus clearly labelled test fixtures; no production qualification implied.
-const LEASE_REF='f2031ef25931588c691a369991b335478a25689e';
-const LEASE_BASE='864e40c7a2b1829f14f64f1d0caf139d50cb56f0';
+const LEASE_REF='6ffc2e411f4430a028b4fe51680471a6d338e76f';
+const LEASE_BASE='f2031ef25931588c691a369991b335478a25689e';
 const LEASE_HASHES={
- FXNBoostAccountant:'9d4da141e8be6403e3fd962b3cdc5a4e113745707ae22b8702c6036e3f1fd126',
+ FXNBoostAccountant:'5b77031d62199bb974ffdfaaf329ec904e14805db7de5ecebe2c86720d67dce8',
  FXNBoostEscrow:'9c94a1b4392aef1a9b1bf026a46821d60a28a7108cff1571b548521200245f52',
  FXNBoostShareMerchant:'e4fae5e8c7863a113160896b9bbd06c299ffc7c6a69432006a2c97e29bb5945e'
 };
 const LEASE_BASE_HASHES={
- FXNBoostAccountant:'cee3ff4b8f5bf1f15acfef1321a520908f4d05baf2ae451dd354e318f09ed14f',
+ FXNBoostAccountant:'9d4da141e8be6403e3fd962b3cdc5a4e113745707ae22b8702c6036e3f1fd126',
  FXNBoostEscrow:'9c94a1b4392aef1a9b1bf026a46821d60a28a7108cff1571b548521200245f52',
  FXNBoostShareMerchant:'e4fae5e8c7863a113160896b9bbd06c299ffc7c6a69432006a2c97e29bb5945e'
 };
@@ -155,13 +155,19 @@ const leaseSourcePrefix='src/integrations/fxn/';
 const leaseProbeSource='// SPDX-License-Identifier: UNLICENSED\n'+
 'pragma solidity 0.8.28;\n'+
 'import {FXNBoostAccountant, IFXNBoostPaymentReader} from "./FXNBoostAccountant.sol";\n'+
-'// Test-only stand-in for unresolved policies; only native valuation is exercised, never custody or lease economics.\n'+
+'// Test-only stand-in for unresolved excess policy; prepayment and valuation only, no custody qualification.\n'+
 'contract LeaseAccountantCompileProbe is FXNBoostAccountant {\n'+
 ' uint256 immutable n;\n'+
 ' constructor(address m,address v,address l,IFXNBoostPaymentReader e,uint256 x) FXNBoostAccountant(m,v,l,e) {n=x;}\n'+
-' function _unusedPrepayment(uint256,Lease storage,uint256 c) internal view override returns(uint256){return n<c?n:c;}\n'+
+' function unearned(uint256 id,uint256 at,uint256 end) external view returns(uint256){return _unearnedPrepayment(id,at,end);}\n'+
 ' function collateralValue(address gauge,uint256 lp) external view returns(uint256){return _collateralValueFXN(gauge,lp);}\n'+
 ' function _excessCharge(uint256,Lease storage,uint256,uint256,uint256) internal view override returns(uint256){return n;}\n'+
+'}\n'+
+'// Synthetic receipts for isolated accounting assertions; no token custody.\n'+
+'contract LeasePrepayReceipt is IFXNBoostPaymentReader {\n'+
+' mapping(uint256=>DepositRecord) private records;\n'+
+' function set(uint256 id,address depositor,uint256 paid) external {records[id]=DepositRecord(depositor,address(0),address(0),1e24,paid,0,0,0);}\n'+
+' function bookkeeping(uint256 id) external view returns(DepositRecord memory){return records[id];}\n'+
 '}\n'+
 '// Equal-behavior custody/lease fixtures for storage-vs-read gas only. No assets.\n'+
 'contract LeaseGasReceipt {\n'+
@@ -229,7 +235,7 @@ async function leaseGas(){
  await verifyFork();const upstreamHash=process.env.FORK_HASH;assert(/^0x[0-9a-f]{64}$/i.test(upstreamHash));
  const fork=await P.getBlock(Number(process.env.FORK_BLOCK));eq(fork.hash,upstreamHash);
  build=out();const signer=await P.getSigner(0),owner=await signer.getAddress(),id=1n,fee=200000000000000000n;
- const report={scope:'isolated storage/read microbenchmark and actual native valuation branch checks; unresolved accountant hooks are fixtures only; no production lifecycle qualification',chain:1,forkChain:31337,block:process.env.FORK_BLOCK,blockHash:upstreamHash,compiler:JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/sdfxn-lease-compile.json','utf8')),measurements:{}};
+ const report={scope:'isolated prepayment accounting assertions, storage/read microbenchmark and native valuation; synthetic receipts and rates; no production lifecycle qualification',chain:1,forkChain:31337,block:process.env.FORK_BLOCK,blockHash:upstreamHash,compiler:JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/sdfxn-lease-compile.json','utf8')),measurements:{}};
  for(const [variant,name] of [['packed','LeaseGasPacked'],['remote','LeaseGasRemote']]){
   const receipt=await deploy('LeaseGasReceipt',signer),lease=await deploy(name,signer,[await receipt.getAddress()]);
   const result={};const measure=async(label,p)=>{const r=await tx(variant+' '+label,p);result[label]={gas:r.gasUsed.toString(),hash:r.hash};return r};
@@ -297,6 +303,72 @@ async function leaseGas(){
    entry.checks.push({lp,actual,expected});
   }
   entry.status='PASS';report.valuation.push(entry);record('valuation check',entry);
+ }
+
+ // Prepayment policy only: synthetic rate records and receipts, real read-only gauge snapshots.
+ const W=604800n,U=10n**18n,R=1000000000000n;
+ const min=(a,b)=>a<b?a:b;
+ const [pg,pa]=pairs['fxn-sdfxn'];
+ const setTime=async t=>{await verifyFork();await rpc('evm_setNextBlockTimestamp',[Number(t)]);};
+ const atBlock=async r=>BigInt((await P.getBlock(r.blockNumber)).timestamp);
+ const rent=(a,rate,seconds,fee)=>((a*rate*seconds/U)*fee*3n)/(5n*U);
+ report.prepayment=[];
+ for(const [name,nextRate,bps,topup,expiry] of [
+  ['rate-drop-70',R/2n,7000,false,false],
+  ['rate-rise-70',R*3n/2n,7000,false,false],
+  ['future-topup-70',R/2n,7000,true,false],
+  ['rate-drop-100',R/2n,10000,false,false],
+  ['ordinary-expiry',R/2n,7000,false,true]
+ ]){
+  const receipts=await deploy('LeasePrepayReceipt',signer);
+  const p=await deploy('LeaseAccountantCompileProbe',signer,[owner,owner,A.locker,await receipts.getAddress(),0n]);
+  await tx('prepayment configure '+name,p.configurePool(pg,[pa,2,0]));
+  const e=BigInt((await P.getBlock('latest')).timestamp)/W+1n;
+  await setTime(e*W+100n);
+  await tx('prepayment opening rate '+name,p.recordRates(e,[pg],[R]));
+  const pricing=[pg,owner,expiry?2:4,100,2000,5000,100n*U,0,1000n*U,1000n*U,U,0,3n*U];
+  const opened=await tx('prepayment open '+name,p.open(owner,pricing));
+  const t=(await p.openLease(1n)).terms;
+  const start=t.start,end=t.end,next=(e+1n)*W;
+  eq(start,await atBlock(opened));eq(t.customer,owner);
+  const currentNominal=rent(t.chargeable,R,next-start,t.fee);
+  const nextNominal=rent(t.chargeable,R,W,t.fee);
+  let paid=currentNominal+nextNominal,additional=0n;
+  await tx('prepayment initial receipt '+name,receipts.set(1n,owner,paid));
+  eq(await p.unearned(1n,start,end),paid);
+  await setTime(next+100n);
+  await tx('prepayment next epoch rate '+name,p.recordRates(e+1n,[pg],[nextRate]));
+  if(topup){
+   await setTime(next+W/4n);
+   additional=rent(t.chargeable,nextRate,W/2n,t.fee);
+   const pay=await tx('prepayment topup '+name,p.beforePayment(1n,additional));
+   const ts=await atBlock(pay);
+   const elapsed=currentNominal+rent(t.chargeable,nextRate,ts-next,t.fee);
+   eq((await p.openLease(1n)).rent,elapsed);
+   paid+=additional;
+   await tx('prepayment topup receipt '+name,receipts.set(1n,owner,paid));
+   eq(await p.unearned(1n,ts,end),nextNominal*(next+W-ts)/W+additional);
+  }
+  if(!expiry){
+   await setTime(next+W/3n);
+   await tx('prepayment reconcile '+name,p.reconcile([1n]));
+   const target=next+W/2n;
+   eq(await p.unearned(1n,target,end),nextNominal/2n+additional);
+   await setTime(target);
+  }else await setTime(next+W);
+  const closed=await tx('prepayment close '+name,p.closeLease(1n,owner,bps));
+  const ts=await atBlock(closed),elapsed=expiry?W:ts-next;
+  const accrued=currentNominal+rent(t.chargeable,nextRate,elapsed,t.fee);
+  const credit=paid>accrued?paid-accrued:0n;
+  const unused=expiry?0n:min(credit,nextNominal*(W-elapsed)/W+additional);
+  const expectedRefund=credit-unused+unused*BigInt(bps)/10000n;
+  const a=await p.assetDisposition(1n);
+  eq(a.refundFXN,expectedRefund);eq(a.retainedFXN,paid-expectedRefund);eq(a.returnLP,10n**24n);
+  eq(a.ready,true);eq(await p.leaseOf(pg,owner),0n);eq(await p.reserved(pg),0n);
+  eq(await p.unearned(1n,start,end),0n);
+  await tx('prepayment collected '+name,p.collected(1n));
+  const result={name,start,closedAt:ts,end,paid,accrued,unused,ordinaryCredit:credit-unused,refund:a.refundFXN,expectedRefund,retained:a.retainedFXN,openGas:opened.gasUsed,closeGas:closed.gasUsed,openTx:opened.hash,closeTx:closed.hash,status:'PASS'};
+  report.prepayment.push(result);record('prepayment check',result);
  }
  fs.writeFileSync(process.env.RUNNER_TEMP+'/sdfxn-lease-gas.json',json(report));record('LEASE_GAS_RESULT',report);
 }
