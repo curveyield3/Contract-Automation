@@ -136,4 +136,119 @@ async function gateway(){
  });
  srv.requestTimeout=30000;srv.headersTimeout=15000;srv.listen(8787,'127.0.0.1',()=>record('gateway ready',{expiresAt:session.expiresAt}));
 }
-(process.argv[2]==='setup'?setup():process.argv[2]==='serve'?gateway():Promise.reject(Error('Unknown mode'))).catch(e=>{console.error(safeErr(e));process.exitCode=1});
+
+// Optional bounded lease-development mode. Never exposes a public RPC tunnel.
+// Compile exact source plus clearly labelled test fixtures; no production qualification implied.
+const LEASE_REF='864e40c7a2b1829f14f64f1d0caf139d50cb56f0';
+const LEASE_BASE='4f7372b177f0589573230e05b16a053a95c88e5a';
+const LEASE_HASHES={
+ FXNBoostAccountant:'cee3ff4b8f5bf1f15acfef1321a520908f4d05baf2ae451dd354e318f09ed14f',
+ FXNBoostEscrow:'9c94a1b4392aef1a9b1bf026a46821d60a28a7108cff1571b548521200245f52',
+ FXNBoostShareMerchant:'e4fae5e8c7863a113160896b9bbd06c299ffc7c6a69432006a2c97e29bb5945e'
+};
+const LEASE_BASE_HASHES={
+ FXNBoostAccountant:'c7fb5a474001060965ed7d6c35b5d860d7b0a1b247f658fe228c806a7269ee1d',
+ FXNBoostEscrow:'185f7457f6e538e0ecd8be950f9308a37b5ec5c95fa9dc010f640b526893be6c',
+ FXNBoostShareMerchant:'f579046d675c0b92bc8d759468a07ed0d166be77f23fddf0ebc0ba8426382b6a'
+};
+const leaseSourcePrefix='src/integrations/fxn/';
+const leaseProbeSource='// SPDX-License-Identifier: UNLICENSED\n'+
+'pragma solidity 0.8.28;\n'+
+'import {FXNBoostAccountant, IFXNBoostPaymentReader} from "./FXNBoostAccountant.sol";\n'+
+'// Compilation-only stand-in for unresolved policies; never deployed or treated as production.\n'+
+'contract LeaseAccountantCompileProbe is FXNBoostAccountant {\n'+
+' uint256 immutable n;\n'+
+' constructor(address m,address v,address l,IFXNBoostPaymentReader e,uint256 x) FXNBoostAccountant(m,v,l,e) {n=x;}\n'+
+' function _unusedPrepayment(uint256,Lease storage,uint256 c) internal view override returns(uint256){return n<c?n:c;}\n'+
+' function _valuationInputs(uint256,Pool storage) internal view override returns(uint256,uint256){return(n,n);}\n'+
+' function _excessCharge(uint256,Lease storage,uint256,uint256,uint256) internal view override returns(uint256){return n;}\n'+
+'}\n'+
+'// Equal-behavior custody/lease fixtures for storage-vs-read gas only. No assets.\n'+
+'contract LeaseGasReceipt {\n'+
+' mapping(uint256=>address) public depositor; mapping(uint256=>uint256) public paid;\n'+
+' function put(uint256 id,address owner) external {require(depositor[id]==address(0));depositor[id]=owner;paid[id]=1e18;}\n'+
+' function clear(uint256 id) external {delete depositor[id];delete paid[id];}\n'+
+' function bookkeeping(uint256 id) external view returns(address,uint256){return(depositor[id],paid[id]);}\n'+
+'}\n'+
+'contract LeaseGasPacked {\n'+
+' struct Key {address customer;uint64 fee;}\n'+
+' mapping(uint256=>Key) private keys; LeaseGasReceipt immutable escrow;\n'+
+' event Checked(uint256 indexed id,uint256 value);\n'+
+' constructor(LeaseGasReceipt e){escrow=e;}\n'+
+' function open(uint256 id,uint64 fee) external {require(keys[id].fee==0);keys[id]=Key(msg.sender,fee);escrow.put(id,msg.sender);}\n'+
+' function check(uint256 id,uint8 mode) external {uint256 paid; if(mode==1) paid=escrow.paid(id); else if(mode==2) (,paid)=escrow.bookkeeping(id);Key memory k=keys[id];require(k.customer==msg.sender);emit Checked(id,paid+k.fee);}\n'+
+' function close(uint256 id) external {require(keys[id].customer==msg.sender);delete keys[id];escrow.clear(id);}\n'+
+'}\n'+
+'contract LeaseGasRemote {\n'+
+' mapping(uint256=>uint64) private fees; LeaseGasReceipt immutable escrow;\n'+
+' event Checked(uint256 indexed id,uint256 value);\n'+
+' constructor(LeaseGasReceipt e){escrow=e;}\n'+
+' function open(uint256 id,uint64 fee) external {require(fees[id]==0);fees[id]=fee;escrow.put(id,msg.sender);}\n'+
+' function check(uint256 id,uint8 mode) external {uint256 paid;address owner;if(mode==2)(owner,paid)=escrow.bookkeeping(id);else{if(mode==1)paid=escrow.paid(id);owner=escrow.depositor(id);}require(owner==msg.sender);emit Checked(id,paid+fees[id]);}\n'+
+' function close(uint256 id) external {require(escrow.depositor(id)==msg.sender);delete fees[id];escrow.clear(id);}\n'+
+'}\n';
+async function compileLease(){
+ const solc=require(process.env.RUNNER_TEMP+'/sdfxn-deps/node_modules/solc');
+ const sha256=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
+ const raw=fs.readFileSync(process.env.RUNNER_TEMP+'/sdfxn-input.json');
+ eq(sha256(raw),'1e4a57eb9bdf13b724423cead1aa331c08f7477fda47de8d3929a930c729c0c7');
+ async function compile(ref,hashes,probe){
+  const input=JSON.parse(raw.toString('utf8'));
+  const sel={};
+  for(const [name,hash] of Object.entries(hashes)){
+   const res=await fetch('https://raw.githubusercontent.com/curveyield3/Smart-Contracts/'+ref+'/sdFXN/contracts/'+name+'.sol',{signal:AbortSignal.timeout(60000)});
+   assert(res.ok,'Source download failed '+name+' '+res.status);
+   const bytes=Buffer.from(await res.arrayBuffer());eq(sha256(bytes),hash);
+   const path=leaseSourcePrefix+name+'.sol';input.sources[path]={content:bytes.toString('utf8')};
+   sel[path]={'*':['abi','evm.bytecode.object','evm.deployedBytecode.object','storageLayout']};
+  }
+  if(probe){const path=leaseSourcePrefix+'LeaseGasProbe.sol';input.sources[path]={content:leaseProbeSource};sel[path]={'*':['abi','evm.bytecode.object','evm.deployedBytecode.object','storageLayout']};}
+  input.settings.outputSelection=sel;
+  const result=JSON.parse(solc.compile(JSON.stringify(input)));
+  const errors=(result.errors||[]).filter(x=>x.severity==='error').map(x=>x.formattedMessage);
+  if(errors.length){record('lease compiler errors',{ref,errors});return {ref,errors}}
+  const sizes={};
+  for(const name of Object.keys(hashes)){
+   const a=result.contracts[leaseSourcePrefix+name+'.sol'][name];
+   sizes[name]={creation:a.evm.bytecode.object.length/2,runtime:a.evm.deployedBytecode.object.length/2,abstract:a.evm.bytecode.object.length===0};
+  }
+  const types=result.contracts[leaseSourcePrefix+'FXNBoostAccountant.sol'].FXNBoostAccountant.storageLayout.types;
+  const terms=Object.values(types).find(x=>x.label==='struct FXNBoostAccountant.Terms');
+  const fields=terms?.members?.filter(x=>x.label==='customer'||x.label==='fee');
+  const report={ref,hashes,sizes,ownerFeeLayout:fields,errors};
+  record('lease compile',{...report,compiler:solc.version()});
+  if(probe)fs.writeFileSync(process.env.BUILD_OUTPUT,JSON.stringify(result));
+  return report;
+ }
+ const candidate=await compile(LEASE_REF,LEASE_HASHES,true);
+ assert(candidate.errors.length===0,'Candidate compilation failed');
+ const baseline=await compile(LEASE_BASE,LEASE_BASE_HASHES,false);
+ fs.writeFileSync(process.env.RUNNER_TEMP+'/sdfxn-lease-compile.json',json({compiler:solc.version(),evmVersion:'cancun',optimizerRuns:200,viaIR:false,baseline,candidate}));
+}
+async function leaseGas(){
+ await verifyFork();const upstreamHash=process.env.FORK_HASH;assert(/^0x[0-9a-f]{64}$/i.test(upstreamHash));
+ const fork=await P.getBlock(Number(process.env.FORK_BLOCK));eq(fork.hash,upstreamHash);
+ build=out();const signer=await P.getSigner(0),owner=await signer.getAddress(),id=1n,fee=200000000000000000n;
+ const report={scope:'storage/read microbenchmark only; no production accountant deployment or qualification',chain:1,forkChain:31337,block:process.env.FORK_BLOCK,blockHash:upstreamHash,compiler:JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/sdfxn-lease-compile.json','utf8')),measurements:{}};
+ for(const [variant,name] of [['packed','LeaseGasPacked'],['remote','LeaseGasRemote']]){
+  const receipt=await deploy('LeaseGasReceipt',signer),lease=await deploy(name,signer,[await receipt.getAddress()]);
+  const result={};const measure=async(label,p)=>{const r=await tx(variant+' '+label,p);result[label]={gas:r.gasUsed.toString(),hash:r.hash};return r};
+  await measure('open',lease.open(id,fee));eq(await receipt.depositor(id),owner);eq(await receipt.paid(id),E.parseEther('1'));
+  for(const [mode,label] of [[0,'coldIdentity'],[1,'warmEscrowSeparateIdentity'],[2,'combinedReceipt']]){
+   const r=await measure(label,lease.check(id,mode));
+   const event=r.logs.map(x=>{try{return lease.interface.parseLog(x)}catch{return null}}).find(x=>x?.name==='Checked');
+   assert(event,'Missing proof of equivalent verification');eq(event.args[1],fee+(mode===0?0n:E.parseEther('1')));
+  }
+  await measure('close',lease.close(id));eq(await receipt.depositor(id),Z);eq(await receipt.paid(id),0n);
+  report.measurements[variant]=result;
+ }
+ const p=report.measurements.packed,r=report.measurements.remote;
+ report.deltaRemoteMinusPacked=Object.fromEntries(Object.keys(p).map(k=>[k,(BigInt(r[k].gas)-BigInt(p[k].gas)).toString()]));
+ report.lifecycle={};for(const n of [0,1,4,16])for(const mode of ['coldIdentity','warmEscrowSeparateIdentity','combinedReceipt']){
+  const total=x=>BigInt(x.open.gas)+BigInt(n)*BigInt(x[mode].gas)+BigInt(x.close.gas);
+  report.lifecycle[n+'_'+mode]={packed:total(p).toString(),remote:total(r).toString(),delta:(total(r)-total(p)).toString()};
+ }
+ fs.writeFileSync(process.env.RUNNER_TEMP+'/sdfxn-lease-gas.json',json(report));record('LEASE_GAS_RESULT',report);
+}
+
+(process.argv[2]==='setup'?setup():process.argv[2]==='serve'?gateway():process.argv[2]==='compile-lease'?compileLease():process.argv[2]==='lease-gas'?leaseGas():Promise.reject(Error('Unknown mode'))).catch(e=>{console.error(safeErr(e));process.exitCode=1});

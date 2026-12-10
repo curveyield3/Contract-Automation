@@ -15,6 +15,8 @@ jobs:
   sandbox:
     runs-on: ubuntu-latest
     timeout-minutes: 345
+    env:
+      LEASE_GAS: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[sdFXN-lease-gas]') }}
     steps:
       - name: Initialize local paths
         shell: bash
@@ -39,6 +41,10 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/sdfxn-deps" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund ethers@6.15.0 solc@0.8.28
           curl --fail --silent --show-error --location --retry 3 --max-time 60 'https://raw.githubusercontent.com/curveyield3/Smart-Contracts/28748d66691b6b5df74d2e52bd7c476b1b1b8723/VAULTS/sdFXN/sdFXN_OnlyBoost_standard_v3.json' -o "$RUNNER_TEMP/sdfxn-input.json"
           echo "1e4a57eb9bdf13b724423cead1aa331c08f7477fda47de8d3929a930c729c0c7  $RUNNER_TEMP/sdfxn-input.json" | sha256sum -c -
+          if [ "$LEASE_GAS" = "true" ]; then
+            node github-native-sim/sdfxn-interactive-fork/run.cjs compile-lease
+            exit 0
+          fi
           node - <<'NODE'
           const fs=require('fs'),solc=require(process.env.RUNNER_TEMP+'/sdfxn-deps/node_modules/solc');
           const x=JSON.parse(solc.compile(fs.readFileSync(process.env.RUNNER_TEMP+'/sdfxn-input.json','utf8')));
@@ -68,8 +74,22 @@ jobs:
             sleep 2
           done
           test "$(timeout 10 cast chain-id --rpc-url http://127.0.0.1:8545)" = 31337
-          node github-native-sim/sdfxn-interactive-fork/run.cjs setup
+          if [ "$LEASE_GAS" = "true" ]; then
+            export FORK_HASH="$(timeout 30 cast block "$block" --rpc-url "$SOURCE_RPC" --json | jq -er .hash)"
+            test "$FORK_HASH" = "$(timeout 30 cast block "$block" --rpc-url http://127.0.0.1:8545 --json | jq -er .hash)"
+            node github-native-sim/sdfxn-interactive-fork/run.cjs lease-gas
+          else
+            node github-native-sim/sdfxn-interactive-fork/run.cjs setup
+          fi
+      - name: Publish bounded lease gas evidence
+        if: env.LEASE_GAS == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdfxn-lease-gas-${{ github.run_id }}
+          path: ${{ runner.temp }}/sdfxn-lease-gas.json
+          if-no-files-found: error
       - name: Open restricted wallet RPC tunnel
+        if: env.LEASE_GAS != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -102,6 +122,7 @@ jobs:
           echo "RPC: $origin/rpc" >> "$GITHUB_STEP_SUMMARY"
           echo "FORK_ORIGIN=$origin" >> "$GITHUB_ENV"
       - name: Publish non-secret fork registration and funding manifest
+        if: env.LEASE_GAS != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: sdfxn-interactive-session-${{ github.run_id }}
@@ -109,6 +130,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Maintain three-hour interactive testing session
+        if: env.LEASE_GAS != 'true'
         shell: bash
         run: |
           set -euo pipefail
