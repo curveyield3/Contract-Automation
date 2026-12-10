@@ -23,7 +23,7 @@ const eq=(x,y)=>x.toLowerCase()===y.toLowerCase();
 async function rpc(method,params){const r=await fetch("http://127.0.0.1:8545",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method,params}),signal:AbortSignal.timeout(120000)});const z=await r.json();if(z.error)throw Error(method+": "+JSON.stringify(z.error).slice(0,1200));return z.result}
 async function read(to,abi,name,args=[]){const data=abi.encodeFunctionData(name,args);const z=await rpc("eth_call",[{to,data},"latest"]);return abi.decodeFunctionResult(name,z)[0]}
 const bal=(t,x)=>read(t,erc,"balanceOf",[x]);
-async function direct(from,to,data,label){console.log("BEGIN",label);const n=await rpc("eth_getTransactionCount",[from,"latest"]),block=await rpc("eth_getBlockByNumber",["latest",false]);const gasPrice=E.toBeHex(BigInt(block.baseFeePerGas||"0x0")*2n+1000000000n);const hash=await rpc("eth_sendTransaction",[{from,to,data,nonce:n,gas:"0xf42400",gasPrice}]);let r=await rpc("eth_getTransactionReceipt",[hash]);if(!r){await rpc("evm_mine",[]);r=await rpc("eth_getTransactionReceipt",[hash]);}assert.ok(r,label+" receipt");ev.transactions.push({label,hash,status:r.status,gas:BigInt(r.gasUsed)});save();assert.equal(r.status,"0x1",label);return r}
+async function direct(from,to,data,label){console.log("BEGIN",label);const n=await rpc("eth_getTransactionCount",[from,"latest"]),block=await rpc("eth_getBlockByNumber",["latest",false]);const gasPrice=E.toBeHex(BigInt(block.baseFeePerGas||"0x0")*2n+1000000000n);const hash=await rpc("eth_sendTransaction",[{from,to,data,nonce:n,gas:"0xffffff",gasPrice}]);let r=await rpc("eth_getTransactionReceipt",[hash]);if(!r){await rpc("evm_mine",[]);r=await rpc("eth_getTransactionReceipt",[hash]);}assert.ok(r,label+" receipt");ev.transactions.push({label,hash,status:r.status,gas:BigInt(r.gasUsed)});save();if(r.status!=="0x1"){try{await rpc("eth_call",[{from,to,data,gas:"0xffffff"},"latest"])}catch(err){ev.revertDiagnostic=String(err.message||err).slice(0,1800);save();console.log("REVERT",ev.revertDiagnostic)}}assert.equal(r.status,"0x1",label);return r}
 async function safeExec(to,data,op,label){const sig=E.concat([E.zeroPadValue(q.owner,32),E.zeroPadValue("0x00",32),"0x01"]);const r=await direct(q.owner,q.safe,safe.encodeFunctionData("execTransaction",[to,0,data,op,0,0,0,E.ZeroAddress,E.ZeroAddress,sig]),label);assert.ok(r.logs.some(l=>eq(l.address,q.safe)&&l.topics[0]===safe.getEvent("ExecutionSuccess").topicHash),label+" Safe success");return r}
 const act=(to,abi,fn,args=[],operation=0)=>({to,operation,value:"0",data:abi.encodeFunctionData(fn,args)});
 const pack=actions=>E.concat(actions.map(x=>E.solidityPacked(["uint8","address","uint256","uint256","bytes"],[x.operation,x.to,x.value,(x.data.length-2)/2,x.data])));
@@ -47,7 +47,13 @@ const A=100n,fee=6n*U/1000n,loan=235n*U/1000n,liq=15n*U/100n,limit=E.MaxUint256;
 const actions=[act(a.createCall,create,"performCreate2",[0,ob,saltO],1),act(a.createCall,create,"performCreate2",[0,policyInit,saltP],1),act(factory,f,"create",[crv,a.crvv,A,fee,loan,liq,oracle,policy,limit])];
 const data=multi.encodeFunctionData("multiSend",[pack(actions)]);
 ev.proposal={safe:q.safe,nonce:62,to:a.multi,operation:1,value:"0",data,actions,factoryNonce,marketCount:count,oracle,policy,predController,parameters:{A,fee,loan,liq,targetUtilization:91n*U/100n,low,high,limit}};save();
-const receipt=await safeExec(a.multi,data,1,"deploy oracle, policy and permissionless market");
+const oracleData=multi.encodeFunctionData("multiSend",[pack(actions.slice(0,1))]);
+const remainingData=multi.encodeFunctionData("multiSend",[pack(actions.slice(1))]);
+ev.proposals=[{safe:q.safe,nonce:62,to:a.multi,operation:1,value:"0",data:oracleData,actions:actions.slice(0,1)},{safe:q.safe,nonce:63,to:a.multi,operation:1,value:"0",data:remainingData,actions:actions.slice(1)}];save();
+await safeExec(a.multi,oracleData,1,"deploy price and rate oracle");
+check("oracle deployment",await rpc("eth_getCode",[oracle,"latest"])!=="0x");
+check("oracle initial price",await read(oracle,o,"price")>0n);
+const receipt=await safeExec(a.multi,remainingData,1,"deploy policy and permissionless market");
 const evt=receipt.logs.filter(l=>eq(l.address,factory)).map(l=>{try{return f.parseLog(l)}catch{return null}}).find(x=>x?.name==="NewVault");check("market registration event",!!evt);
 const {vault,controller,amm}=evt.args;ev.market={vault,controller,amm,oracle,policy};save();
 check("controller predicted exactly",eq(controller,predController));
