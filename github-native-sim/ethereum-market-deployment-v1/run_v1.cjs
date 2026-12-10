@@ -48,7 +48,7 @@ if(process.env.TWO_TRIAL==="1"){
  const planned=q.maintenancePriority?{actions:[]}:JSON.parse(fs.readFileSync(process.env.MARKET_PLAN,"utf8")).proposal;
  const core=q.batches[0].actions, maintenance=q.batches[1].actions, market=planned.actions;
  const all=[...core,...maintenance,...market];
- const candidates=(q.maintenancePriority?Array.from({length:maintenance.length},(_,i)=>maintenance.length-1-i):[19,18,20,17,21,16,22,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0,23,24,25]).map(i=>core.length+i).filter(i=>i>0&&i<all.length);
+ const candidates=q.creationSplit?[core.length]:(q.maintenancePriority?Array.from({length:maintenance.length},(_,i)=>maintenance.length-1-i):[19,18,20,17,21,16,22,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0,23,24,25]).map(i=>core.length+i).filter(i=>i>0&&i<all.length);
  evidence.attempts=[];
  for(const cut of candidates){
   const snap2=await p.send("evm_snapshot",[]);

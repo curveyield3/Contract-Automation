@@ -10,6 +10,7 @@ on:
       - 'github-native-sim/ethereum-market-deployment-v1/request_v1.json'
       - 'github-native-sim/ethereum-market-deployment-v1/request_v2.json'
       - 'github-native-sim/ethereum-market-deployment-v1/request_v3.json'
+      - 'github-native-sim/ethereum-market-deployment-v1/request_v4.json'
       - 'github-native-sim/ethereum-market-deployment-v1/run_v1.cjs'
       - 'github-native-sim/ethereum-market-deployment-v1/llama_v1.cjs'
   workflow_dispatch:
@@ -168,7 +169,7 @@ jobs:
           : "${RPC_ETHEREUM:?Missing RPC_ETHEREUM}"
           mkdir -p "$RUNNER_TEMP/market-evidence"
           exec 3> >(tee "$RUNNER_TEMP/market-evidence/preflight.log")
-          original=github-native-sim/ethereum-market-deployment-v1/request_v3.json
+          original=github-native-sim/ethereum-market-deployment-v1/request_v4.json
           block=$(jq -er .block "$original")
           hash=$(jq -er .blockHash "$original")
           chain=$(timeout 30s cast chain-id --rpc-url "$RPC_ETHEREUM")
@@ -201,8 +202,8 @@ jobs:
           for i in $(seq 1 60); do if [ "$(timeout 5s cast chain-id --rpc-url http://127.0.0.1:8545 2>/dev/null || true)" = 1 ]; then break; fi; sleep 2; done
           test "$(rpc_block_hash "$block" http://127.0.0.1:8545)" = "$hash"
           unset RPC_ETHEREUM
-          TWO_TRIAL=1 node github-native-sim/ethereum-market-deployment-v1/run_v1.cjs "$req" "$RUNNER_TEMP/market-evidence/two-batches_v2.json" | tee "$RUNNER_TEMP/market-evidence/runner.log"
-          test "$(jq -r .status "$RUNNER_TEMP/market-evidence/two-batches_v2.json")" = PASS_TWO_BATCHES
+          TWO_TRIAL=1 node github-native-sim/ethereum-market-deployment-v1/run_v1.cjs "$req" "$RUNNER_TEMP/market-evidence/two-batches_v3.json" | tee "$RUNNER_TEMP/market-evidence/runner.log"
+          test "$(jq -r .status "$RUNNER_TEMP/market-evidence/two-batches_v3.json")" = PASS_TWO_BATCHES
       - name: Retain exact fork evidence
         if: always()
         uses: actions/upload-artifact@v4
