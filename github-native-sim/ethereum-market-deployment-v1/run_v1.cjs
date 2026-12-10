@@ -3,7 +3,7 @@ const fs=require("node:fs"), assert=require("node:assert/strict"), path=require(
 const {JsonRpcProvider,Interface,Contract,solidityPacked,concat,zeroPadValue,toBeHex,keccak256,ZeroAddress}=require(process.env.ETHERS_PATH);
 const q=JSON.parse(fs.readFileSync(process.argv[2],"utf8")), a=q.addresses;
 const rpc="http://127.0.0.1:8545";
-const p=new JsonRpcProvider(rpc,1,{staticNetwork:true,batchMaxCount:1});
+const p=new JsonRpcProvider(rpc,1,{staticNetwork:true,batchMaxCount:1,cacheTimeout:-1});
 const out=process.argv[3], evidence={scope:q.scope,block:q.block,blockHash:q.blockHash,sourceTransactions:q.sourceTransactions,commit:process.env.GITHUB_SHA,checks:[],runs:[],status:"INCOMPLETE"};
 const save=()=>fs.writeFileSync(out,JSON.stringify(evidence,(_,v)=>typeof v==="bigint"?v.toString():v,2));
 const check=(name,ok,detail)=>{evidence.checks.push({name,ok:!!ok,detail});save();assert.ok(ok,name);};
@@ -12,7 +12,7 @@ const abiSafe=new Interface(["function execTransaction(address,uint256,bytes,uin
 const abiMulti=new Interface(["function multiSend(bytes)"]);
 const abiERC=new Interface(["function balanceOf(address) view returns(uint256)","function totalSupply() view returns(uint256)","event Transfer(address indexed from,address indexed to,uint256 value)"]);
 const reads=new Interface(["function owner() view returns(address)","function feeRecipient() view returns(address)","function isIrmEnabled(address) view returns(bool)","function isLltvEnabled(uint256) view returns(bool)","function splitter() view returns(address)","function approvedFactory(address) view returns(bool)","function poLDepositShareBps() view returns(uint16)","function cyvlSdtPoLContract() view returns(address)","function vaults(uint256) view returns(address)","function getPricePerFullShare() view returns(uint256)","function totalAssets() view returns(uint256)","function balance() view returns(uint256)","function getAPY() view returns(uint256)","function merkleRoot(address) view returns(bytes32)","function allowance(address,address) view returns(uint256)"]);
-async function read(to,iface,fn,args=[]){const data=iface.encodeFunctionData(fn,args);const result=await p.call({to,data});return iface.decodeFunctionResult(fn,result)[0]}
+async function read(to,iface,fn,args=[]){const data=iface.encodeFunctionData(fn,args);try{const result=await p.call({to,data});return iface.decodeFunctionResult(fn,result)[0]}catch(e){const detail={to,fn,args:args.map(String),code:e.code,shortMessage:e.shortMessage,rpcError:e.info?.error?.message,rpcData:e.info?.error?.data};evidence.failedRead=detail;save();throw new Error("accounting/state read failed: "+JSON.stringify(detail,(_,v)=>typeof v==="bigint"?v.toString():v).slice(0,1800));}}
 async function r(to,fn,args=[]){return read(to,reads,fn,args)}
 async function bal(token,account){return read(token,abiERC,"balanceOf",[account])}
 const tokens=[a.sdt,a.sdcrv,a.sdfxn,a.cyvl,a.sdtv,a.crvv,a.fxnv];
