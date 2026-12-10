@@ -31,14 +31,15 @@ const safeCall=(to,abi,fn,args,label)=>safeExec(to,abi.encodeFunctionData(fn,arg
 async function snapshot(vault,controller,actors){const balances={};for(const t of [crv,a.sdcrv,a.crvv,vault]){balances[t]={};for(const x of actors)balances[t][x]=await bal(t,x)}return{balances,totalAssets:await read(vault,v,"totalAssets"),totalDebt:await read(controller,c,"total_debt")}}
 (async()=>{try{
 check("isolated Ethereum fork",await rpc("eth_chainId",[])==="0x1");
-check("atomic predecessor nonce",await read(q.safe,safe,"nonce")===(q.consolidated?59n:62n));
+check("atomic predecessor nonce",await read(q.safe,safe,"nonce")===(process.env.PLAN_ONLY==="1"?57n:(process.env.TWO_REPLAY==="1"?59n:(q.consolidated?59n:62n))));
 check("pool token orientation",eq(await read(pool,pi,"coins",[0]),crv)&&eq(await read(pool,pi,"coins",[1]),a.sdcrv));
 const source=fs.readFileSync(process.argv[3],"utf8"),input={language:"Solidity",sources:{"CysdCRVOracleAndRateCalculator_v1.sol":{content:source}},settings:{optimizer:{enabled:true,runs:200},evmVersion:"cancun",outputSelection:{"*":{"*":["abi","evm.bytecode.object","evm.deployedBytecode.object"]}}}};
 const build=JSON.parse(solc.compile(JSON.stringify(input)));check("oracle Solidity compiled",!(build.errors||[]).some(x=>x.severity==="error"),(build.errors||[]).map(x=>x.formattedMessage));
 const ob="0x"+build.contracts["CysdCRVOracleAndRateCalculator_v1.sol"].CysdCRVOracleAndRateCalculator.evm.bytecode.object;
 const vy=JSON.parse(fs.readFileSync(process.argv[4],"utf8"));check("unchanged Vyper policy compiled",!(vy.errors||[]).some(x=>x.severity==="error"),vy.errors||[]);
 const vp=vy.contracts["curve_stablecoin/mpolicies/v2/HyperbolicDynamicMP.vy"].HyperbolicDynamicMP.evm.bytecode.object;
-const factoryNonce=BigInt(await rpc("eth_getTransactionCount",[factory,"latest"])),count=await read(factory,f,"market_count");
+const plan=process.env.TWO_REPLAY==="1"?JSON.parse(fs.readFileSync(process.env.MARKET_PLAN,"utf8")).proposal:null;
+const factoryNonce=plan?BigInt(plan.factoryNonce):BigInt(await rpc("eth_getTransactionCount",[factory,"latest"])),count=plan?BigInt(plan.marketCount):await read(factory,f,"market_count");
 const predController=E.getCreateAddress({from:factory,nonce:factoryNonce+2n});
 const saltO=E.id("CurveYield cysdCRV Oracle Rate Calculator v1"),oracle=E.getCreate2Address(q.safe,saltO,E.keccak256(ob));
 const policyInit=E.concat([vp.startsWith("0x")?vp:"0x"+vp,E.AbiCoder.defaultAbiCoder().encode(["address","address","uint256","uint256","uint256","uint256"],[predController,oracle,91n*U/100n,low,high,0n])]);
@@ -47,8 +48,17 @@ const A=100n,fee=6n*U/1000n,loan=235n*U/1000n,liq=15n*U/100n,limit=E.MaxUint256;
 const actions=[act(a.createCall,create,"performCreate2",[0,ob,saltO],1),act(a.createCall,create,"performCreate2",[0,policyInit,saltP],1),act(factory,f,"create",[crv,a.crvv,A,fee,loan,liq,oracle,policy,limit])];
 const data=multi.encodeFunctionData("multiSend",[pack(actions)]);
 ev.proposal={safe:q.safe,nonce:62,to:a.multi,operation:1,value:"0",data,actions,factoryNonce,marketCount:count,oracle,policy,predController,parameters:{A,fee,loan,liq,targetUtilization:91n*U/100n,low,high,limit}};save();
+if(process.env.PLAN_ONLY==="1"){ev.status="EXACT_MARKET_PLAN";save();return;}
 let receipt;
-if(q.consolidated){
+if(plan){
+ check("market calldata matches prior plan",plan.data===data);
+ const qualified=JSON.parse(fs.readFileSync(process.env.TWO_RESULT,"utf8"));
+ check("two-batch execution qualified",qualified.status==="PASS_TWO_BATCHES");
+ receipt=await rpc("eth_getTransactionReceipt",[qualified.runs[1].hash]);
+ check("second combined receipt successful",receipt.status==="0x1");
+ check("oracle deployment",await rpc("eth_getCode",[oracle,"latest"])!=="0x");
+ check("oracle initial price",await read(oracle,o,"price")>0n);
+}else if(q.consolidated){
  ev.proposals=[{safe:q.safe,nonce:59,to:a.multi,operation:1,value:"0",data,actions}];save();
  receipt=await safeExec(a.multi,data,1,"consolidated oracle, policy and permissionless market");
  ev.proposals[0].gas=BigInt(receipt.gasUsed);save();

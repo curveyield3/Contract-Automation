@@ -30,7 +30,7 @@ function transfers(receipt){const arr=[];for(const log of receipt.logs){try{let 
 function reconcile(before,after,logs,label){for(const t of tokens){for(const x of accountMap[t]){let d=0n;for(const l of logs){if(l.token!==t)continue;if(l.to===x)d+=l.amount;if(l.from===x)d-=l.amount;}assert.equal(after.b[t][x]-before.b[t][x],d,label+" token delta "+t+" "+x);}let m=0n;for(const l of logs)if(l.token===t){if(l.from===ZeroAddress)m+=l.amount;if(l.to===ZeroAddress)m-=l.amount;}assert.equal(after.supply[t]-before.supply[t],m,label+" supply delta "+t);}}
 function pack(actions){return concat(actions.map(x=>solidityPacked(["uint8","address","uint256","uint256","bytes"],[x.operation,x.to,x.value,(x.data.length-2)/2,x.data])));}
 async function rpcBound(method,params,timeout){const response=await fetch(rpc,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method,params}),signal:AbortSignal.timeout(timeout)});const body=await response.json();if(body.error)throw Error(method+": "+JSON.stringify(body.error).slice(0,1600));return body.result;}
-async function execute(to,data,operation,label){const sig=concat([zeroPadValue(q.owner,32),zeroPadValue("0x00",32),"0x01"]);const payload=abiSafe.encodeFunctionData("execTransaction",[to,0,data,operation,0,0,0,ZeroAddress,ZeroAddress,sig]);const tx={from:q.owner,to:q.safe,data:payload,value:"0x0"};console.log("BEGIN",label,"bytes",(data.length-2)/2);const gas=16000000n;const nonce=await rpcBound("eth_getTransactionCount",[q.owner,"latest"],15000);const block=await rpcBound("eth_getBlockByNumber",["latest",false],15000);const gasPrice=toBeHex(BigInt(block.baseFeePerGas||"0x0")*2n+1000000000n);const hash=await rpcBound("eth_sendTransaction",[{...tx,nonce,gas:toBeHex(gas),gasPrice}],180000);console.log("SENT",label,hash,"nonce",nonce);let receipt=await rpcBound("eth_getTransactionReceipt",[hash],15000);if(!receipt){console.log("PENDING",label,JSON.stringify(await rpcBound("eth_getTransactionByHash",[hash],15000), (k,v)=>k==="input"?undefined:v));await rpcBound("evm_mine",[],180000);receipt=await rpcBound("eth_getTransactionReceipt",[hash],15000);}assert.ok(receipt,label+" receipt timeout");receipt={...receipt,status:Number(BigInt(receipt.status)),gasUsed:BigInt(receipt.gasUsed)};assert.equal(receipt.status,1,label+" receipt status");assert.ok(receipt.logs.some(l=>addr(l.address)===q.safe&&l.topics[0]===abiSafe.getEvent("ExecutionSuccess").topicHash),label+" Safe success event");return {label,hash,gas:receipt.gasUsed,gasLimit:gas,transfers:transfers(receipt)};}
+async function execute(to,data,operation,label){const sig=concat([zeroPadValue(q.owner,32),zeroPadValue("0x00",32),"0x01"]);const payload=abiSafe.encodeFunctionData("execTransaction",[to,0,data,operation,0,0,0,ZeroAddress,ZeroAddress,sig]);const tx={from:q.owner,to:q.safe,data:payload,value:"0x0"};console.log("BEGIN",label,"bytes",(data.length-2)/2);const gas=process.env.TWO_TRIAL==="1"?16777216n:16000000n;const nonce=await rpcBound("eth_getTransactionCount",[q.owner,"latest"],15000);const block=await rpcBound("eth_getBlockByNumber",["latest",false],15000);const gasPrice=toBeHex(BigInt(block.baseFeePerGas||"0x0")*2n+1000000000n);const hash=await rpcBound("eth_sendTransaction",[{...tx,nonce,gas:toBeHex(gas),gasPrice}],180000);console.log("SENT",label,hash,"nonce",nonce);let receipt=await rpcBound("eth_getTransactionReceipt",[hash],15000);if(!receipt){console.log("PENDING",label,JSON.stringify(await rpcBound("eth_getTransactionByHash",[hash],15000), (k,v)=>k==="input"?undefined:v));await rpcBound("evm_mine",[],180000);receipt=await rpcBound("eth_getTransactionReceipt",[hash],15000);}assert.ok(receipt,label+" receipt timeout");receipt={...receipt,status:Number(BigInt(receipt.status)),gasUsed:BigInt(receipt.gasUsed)};console.log("RECEIPT",label,receipt.status,receipt.gasUsed.toString());assert.equal(receipt.status,1,label+" receipt status");assert.ok(receipt.logs.some(l=>addr(l.address)===q.safe&&l.topics[0]===abiSafe.getEvent("ExecutionSuccess").topicHash),label+" Safe success event");return {label,hash,gas:receipt.gasUsed,gasLimit:gas,transfers:transfers(receipt)};}
 async function coreChecks(){for(const t of [a.morpho,a.gov,a.splitter,a.adaptive,a.factory])check("deployed "+t,(await p.getCode(t))!=="0x",{bytes:((await p.getCode(t)).length-2)/2});check("Morpho owner",addr(await r(a.morpho,"owner"))===a.gov);check("fee recipient",addr(await r(a.morpho,"feeRecipient"))===a.splitter);check("governance splitter",addr(await r(a.gov,"splitter"))===a.splitter);check("IRM factory authorized",await r(a.gov,"approvedFactory",[a.factory]));check("adaptive IRM enabled",await r(a.morpho,"isIrmEnabled",[a.adaptive]));check("zero IRM disabled",!(await r(a.morpho,"isIrmEnabled",[ZeroAddress])));for(const v of [81n,84n,88n])check("LLTV "+v,await r(a.morpho,"isLltvEnabled",[v*10n**16n]));}
 async function maintenanceChecks(before,after,logs){for(const [token,from,to,amount] of q.expectedTransfers)check("expected transfer "+token+" "+from+" "+to,logs.some(l=>l.token===token&&l.from===from&&l.to===to&&l.amount===BigInt(amount)),{amount});for(const t of [a.cyvl,a.sdtv,a.crvv,a.fxnv])check("Safe share balance increased "+t,after.b[t][q.safe]>before.b[t][q.safe]);check("PoL shares increased",after.b[a.sdtv][a.pol]>before.b[a.sdtv][a.pol]);check("PoL SDT fully deployed",after.b[a.sdt][a.pol]===0n,{remaining:after.b[a.sdt][a.pol]});check("PoL allocation",await r(a.locker,"poLDepositShareBps")===2500n);check("PoL recipient",addr(await r(a.locker,"cyvlSdtPoLContract"))===a.pol);check("PoL vault slot",addr(await r(a.pol,"vaults",[0]) )===a.sdtv);}
 (async()=>{try{
@@ -44,6 +44,36 @@ for(const [t,v] of Object.entries(q.initialBalances))check("Safe initial balance
 for(const [t,v] of Object.entries(q.merkle.roots))check("StakeDAO merkle root "+t,await r(a.stash,"merkleRoot",[t])===v);
 await p.send("anvil_impersonateAccount",[q.owner]);await p.send("anvil_setBalance",[q.owner,toBeHex(100n*10n**18n)]);
 let snap;const before=await accounting();let maintLogs=[];
+if(process.env.TWO_TRIAL==="1"){
+ const planned=JSON.parse(fs.readFileSync(process.env.MARKET_PLAN,"utf8")).proposal;
+ const core=q.batches[0].actions, maintenance=q.batches[1].actions, market=planned.actions;
+ const all=[...core,...maintenance,...market];
+ const candidates=[19,18,20,17,21,16,22,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0,23,24,25].map(i=>core.length+i).filter(i=>i>0&&i<all.length);
+ evidence.attempts=[];
+ for(const cut of candidates){
+  const snap2=await p.send("evm_snapshot",[]);
+  const data1=abiMulti.encodeFunctionData("multiSend",[pack(all.slice(0,cut))]);
+  const data2=abiMulti.encodeFunctionData("multiSend",[pack(all.slice(cut))]);
+  const attempt={cut,lastFirst:all[cut-1].label||"market deployment",firstCount:cut,secondCount:all.length-cut};
+  try{
+   const one=await execute(a.multi,data1,1,"two-batch first cut "+cut);
+   attempt.firstGas=one.gas;
+   const between=await accounting();
+   reconcile(before,between,one.transfers,"first combined batch");
+   const two=await execute(a.multi,data2,1,"two-batch second cut "+cut);
+   attempt.secondGas=two.gas;
+   const after2=await accounting();
+   reconcile(between,after2,two.transfers,"second combined batch");
+   evidence.attempts.push({...attempt,success:true});
+   evidence.runs=[one,two];evidence.atomicAccounting={before,between,after:after2};
+   await coreChecks();await maintenanceChecks(before,after2,[...one.transfers,...two.transfers]);
+   evidence.proposals=[{safe:q.safe,nonce:57,to:a.multi,operation:1,value:"0",data:data1,gas:one.gas},{safe:q.safe,nonce:58,to:a.multi,operation:1,value:"0",data:data2,gas:two.gas}];
+   evidence.status="PASS_TWO_BATCHES";save();console.log("TWO_BATCH_PASS",cut,one.gas.toString(),two.gas.toString());return;
+  }catch(err){attempt.error=String(err.message||err).slice(0,500);evidence.attempts.push(attempt);save();console.log("TWO_BATCH_FAIL",cut,attempt.firstGas?.toString()||"",attempt.error);assert.ok(await p.send("evm_revert",[snap2]),"restore candidate starting state");}
+ }
+ evidence.status="NO_TWO_BATCH_PARTITION_PASSED";save();console.log("TWO_BATCH_NO_PASS",evidence.attempts.length);return;
+}
+
 for(const batch of q.batches){if(batch.name==="maintenance")snap=await p.send("evm_snapshot",[]);const data=abiMulti.encodeFunctionData("multiSend",[pack(batch.actions)]);const rec=await execute(batch.to,data,1,"atomic "+batch.name);if(q.consolidated){(evidence.proposals??=[]).push({safe:q.safe,nonce:q.expectedSafeNonce+evidence.runs.length,to:batch.to,operation:1,value:"0",data,gas:rec.gas});}evidence.runs.push(rec);save();console.log("ATOMIC",batch.name,rec.hash,rec.gas.toString());if(batch.name==="core-2")await coreChecks();if(batch.name==="maintenance")maintLogs=rec.transfers;}
 const after=await accounting();reconcile(before,after,maintLogs,"atomic maintenance");evidence.atomicAccounting={before,after};await maintenanceChecks(before,after,maintLogs);
 if(process.env.MARKET_CONTINUATION==="1"){evidence.status="PASS_CORE_AND_MAINTENANCE_ATOMIC_REPLAY";save();return;}
