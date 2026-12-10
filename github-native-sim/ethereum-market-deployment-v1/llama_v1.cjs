@@ -16,7 +16,7 @@ const v=I(["function redeem(uint256,address,address) returns(uint256)","function
 const o=I(["function price() view returns(uint256)","function price_w() view returns(uint256)","function rate() view returns(uint256)","function rate_w() view returns(uint256)"]);
 const pi=I(["function price_oracle() view returns(uint256)","function coins(uint256) view returns(address)","function get_dy(int128,int128,uint256) view returns(uint256)","function exchange(int128,int128,uint256,uint256,address) returns(uint256)"]);
 const mp=I(["function CONTROLLER() view returns(address)","function RATE_CALCULATOR() view returns(address)","function target_rate() view returns(uint256)","function rate() view returns(uint256)","function future_rate(int256,int256) view returns(uint256)"]);
-const c=I(["function borrow_cap() view returns(uint256)","function total_debt() view returns(uint256)","function debt(address) view returns(uint256)","function max_borrowable(uint256,uint256) view returns(uint256)","function create_loan(uint256,uint256,uint256)","function repay(uint256)","function health(address,bool) view returns(int256)","function tokens_to_liquidate(address) view returns(uint256)","function liquidate(address,uint256)","function monetary_policy() view returns(address)","function loan_discount() view returns(uint256)","function liquidation_discount() view returns(uint256)"]);
+const c=I(["function borrow_cap() view returns(uint256)","function available_balance() view returns(uint256)","function admin_fees() view returns(uint256)","function total_debt() view returns(uint256)","function debt(address) view returns(uint256)","function max_borrowable(uint256,uint256) view returns(uint256)","function create_loan(uint256,uint256,uint256)","function repay(uint256)","function health(address,bool) view returns(int256)","function tokens_to_liquidate(address) view returns(uint256)","function liquidate(address,uint256)","function monetary_policy() view returns(address)","function loan_discount() view returns(uint256)","function liquidation_discount() view returns(uint256)"]);
 const cfg=I(["function set_borrow_cap(address,uint256)","function default_admin() view returns(address)"]);
 const U=10n**18n, low=4n*U/7n,high=20n*U/7n;
 const eq=(x,y)=>x.toLowerCase()===y.toLowerCase();
@@ -100,5 +100,57 @@ await safeCall(controller,c,"repay",[owed+U/1000n],"repay debt");
 check("normal loan closes",await read(controller,c,"debt",[q.safe])===0n&&await bal(a.crvv,q.safe)>=co0);
 ev.lifecycle.repaid=await snapshot(vault,controller,actors);save();
 check("lender assets preserved after repayment",await read(vault,v,"totalAssets")>=va0+supply);
-ev.status="PASS_CREATION_AND_CONDITIONAL_BORROW_REPAY";save();console.log("LLAMA_SCOPE_PASS",ev.checks.length);
+
+// Check the actual existing policy against all requested utilization anchors.
+const reserves=await read(controller,c,"available_balance")+await read(controller,c,"total_debt")-await read(controller,c,"admin_fees");
+const currentDebt=await read(controller,c,"total_debt");
+const currentApy=await read(a.crvv,v,"getAPY");
+const base=await read(policy,mp,"target_rate");
+check("rate observation positive",currentApy>0n&&reserves>0n,{currentApy,reserves,base});
+const anchors=[];
+for(const [util,ratio] of [[0n,40n],[91n,70n],[100n,200n]]){
+ const actual=await read(policy,mp,"future_rate",[0n,reserves*util/100n-currentDebt]);
+ const expected=currentApy*ratio/(100n*31536000n);
+ const diff=actual>expected?actual-expected:expected-actual;
+ check("rate anchor "+util+"%",diff<=expected/10000n+2n,{actual,expected,annualized:actual*31536000n});
+ anchors.push({util,actual,expected});
+}
+ev.rateAnchors=anchors;save();
+// An isolated distressed-position test, using only the newly created market and
+// synthetic collateral price input. No real pool or external market is modified.
+const shockSnapshot=await rpc("evm_snapshot",[]);
+const liquidator=q.owner;
+await rpc("anvil_setBalance",[liquidator,E.toBeHex(100n*U)]);
+await safeCall(a.crvv,erc,"approve",[controller,coll],"approve distressed-test collateral");
+const stressMax=await read(controller,c,"max_borrowable",[coll,4]);
+const stressDebt=stressMax*90n/100n;
+await safeCall(controller,c,"create_loan",[coll,stressDebt,4],"create isolated distressed-test loan");
+check("distress loan initially healthy",await read(controller,c,"health",[q.safe,true])>0n);
+const liquidatorFunding=stressDebt+U/10n;
+await safeCall(crv,erc,"transfer",[liquidator,liquidatorFunding],"fund isolated test liquidator");
+const originalOracle=await rpc("eth_getCode",[oracle,"latest"]);
+const shockPrice=price/5n;
+const shockSource="pragma solidity 0.8.28; contract ScenarioOracle { function price() external pure returns(uint256){return "+shockPrice+";} function price_w() external pure returns(uint256){return "+shockPrice+";} function rate() external pure returns(uint256){return "+rr+";} function rate_w() external pure returns(uint256){return "+rr+";} }";
+const shockBuild=JSON.parse(solc.compile(JSON.stringify({language:"Solidity",sources:{"Scenario.sol":{content:shockSource}},settings:{optimizer:{enabled:true,runs:200},evmVersion:"cancun",outputSelection:{"*":{"*":["evm.deployedBytecode.object"]}}}})));
+const scenarioRuntime="0x"+shockBuild.contracts["Scenario.sol"].ScenarioOracle.evm.deployedBytecode.object;
+await rpc("anvil_setCode",[oracle,scenarioRuntime]);
+await rpc("evm_increaseTime",[86400]);await rpc("evm_mine",[]);
+const stressedHealth=await read(controller,c,"health",[q.safe,true]);
+const due=await read(controller,c,"tokens_to_liquidate",[q.safe]);
+check("distressed loan shortfall and negative health",stressedHealth<0n&&due>coll*shockPrice/U,{stressedHealth,due,shockPrice});
+const liqData=c.encodeFunctionData("liquidate",[q.safe,0n]);
+let noAllowanceRejected=false;try{await rpc("eth_call",[{from:liquidator,to:controller,data:liqData},"latest"])}catch{noAllowanceRejected=true}
+check("unfunded liquidation rejected",noAllowanceRejected);
+await direct(liquidator,crv,erc.encodeFunctionData("approve",[controller,E.MaxUint256]),"fork-only liquidator approval");
+const lBefore=await snapshot(vault,controller,[...actors,liquidator]);
+await direct(liquidator,controller,liqData,"fork-only distressed liquidation");
+const lAfter=await snapshot(vault,controller,[...actors,liquidator]);
+check("distressed debt fully settled",await read(controller,c,"debt",[q.safe])===0n);
+check("liquidator covers shortfall",lBefore.balances[crv][liquidator]>lAfter.balances[crv][liquidator]&&lAfter.balances[a.crvv][liquidator]>lBefore.balances[a.crvv][liquidator]);
+check("lender accounting survives liquidation",lAfter.totalAssets>=lBefore.totalAssets);
+ev.lifecycle.distress={before:lBefore,after:lAfter,stressedHealth,due,shockPrice};
+check("restore isolated distress scenario",await rpc("evm_revert",[shockSnapshot]));
+check("original oracle restored",await rpc("eth_getCode",[oracle,"latest"])===originalOracle);
+ev.status="PASS_CREATION_AND_CONDITIONAL_LIFECYCLE";save();console.log("LLAMA_SCOPE_PASS",ev.checks.length);
+
 }catch(e){ev.error=String(e.message||e).slice(0,2000);save();console.error(ev.error);process.exitCode=1}finally{await p.destroy()}})();
