@@ -45,10 +45,15 @@ jobs:
         run: |
           set -euo pipefail
           : "${RPC_ETHEREUM:?Missing authenticated RPC_ETHEREUM in Contract-Automation}"
-          test "$(cast chain-id --rpc-url "$RPC_ETHEREUM")" = 1
+          CHAIN=$(cast chain-id --rpc-url "$RPC_ETHEREUM")
+          echo "UPSTREAM_CHAIN_ID=$CHAIN"
+          test "$CHAIN" = 1 || { echo "Unexpected upstream chain ID"; exit 1; }
           BLOCK=26580698
           HASH=0x415e8f8d2fdbf714bc85740ba5e8f31d991ae2bf7b4c0f991ffd922bb4cc3e11
-          test "$(cast block "$BLOCK" --rpc-url "$RPC_ETHEREUM" --json | jq -r '.hash')" = "$HASH"
+          HEX_BLOCK=$(cast to-hex "$BLOCK")
+          UPSTREAM_HASH=$(cast rpc --rpc-url "$RPC_ETHEREUM" eth_getBlockByNumber "$HEX_BLOCK" false | jq -er '.hash')
+          echo "UPSTREAM_BLOCK_HASH=$UPSTREAM_HASH"
+          test "$UPSTREAM_HASH" = "$HASH" || { echo "Pinned upstream block hash mismatch"; exit 1; }
           anvil --fork-url "$RPC_ETHEREUM" --fork-block-number "$BLOCK" --chain-id 1 --port 8545 --silent > "$RUNNER_TEMP/yearn-anvil.log" 2>&1 &
           PID=$!
           trap 'kill "$PID" 2>/dev/null || true' EXIT
@@ -57,6 +62,10 @@ jobs:
             if cast chain-id --rpc-url "$LOCAL" >/dev/null 2>&1; then break; fi
             sleep 1
           done
-          test "$(cast chain-id --rpc-url "$LOCAL")" = 1
-          test "$(cast block "$BLOCK" --rpc-url "$LOCAL" --json | jq -r '.hash')" = "$HASH"
+          LOCAL_CHAIN=$(cast chain-id --rpc-url "$LOCAL")
+          echo "LOCAL_CHAIN_ID=$LOCAL_CHAIN"
+          test "$LOCAL_CHAIN" = 1 || { echo "Unexpected fork chain ID"; exit 1; }
+          LOCAL_HASH=$(cast rpc --rpc-url "$LOCAL" eth_getBlockByNumber "$HEX_BLOCK" false | jq -er '.hash')
+          echo "LOCAL_BLOCK_HASH=$LOCAL_HASH"
+          test "$LOCAL_HASH" = "$HASH" || { echo "Pinned fork block hash mismatch"; exit 1; }
           forge test --fork-url "$LOCAL" --fork-block-number "$BLOCK" --match-path test/YearnSidecarFork.t.sol -vvv
