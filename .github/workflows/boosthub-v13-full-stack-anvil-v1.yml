@@ -2,11 +2,12 @@ name: BoostHub v13 Full Deployment Ethereum and Fraxtal Anvil v1
 
 on:
   push:
-    branches: [main]
+    branches: [main, sdteth-execution-gas-v8]
     paths:
       - '.github/workflows/boosthub-v13-full-stack-anvil-v1.yml'
       - 'github-native-sim/boosthub-v13-full-stack-v1/**'
       - 'github-native-sim/omni-router-fork-v1/**'
+      - 'github-native-sim/sdteth-execution-gas/request.json'
   workflow_dispatch:
     inputs:
       simulation_target:
@@ -19,12 +20,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: boosthub-v13-full-deploy
+  group: ${{ github.ref_name == 'sdteth-execution-gas-v8' && 'sdteth-execution-gas-v8' || 'boosthub-v13-full-deploy' }}
   cancel-in-progress: true
 
 jobs:
   full-deployment:
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.simulation_target != 'omni-router') || (github.event_name == 'push' && !contains(github.event.head_commit.message, '[omni-router-fork]')) }}
+    if: ${{ github.ref_name != 'sdteth-execution-gas-v8' && ((github.event_name == 'workflow_dispatch' && inputs.simulation_target != 'omni-router') || (github.event_name == 'push' && !contains(github.event.head_commit.message, '[omni-router-fork]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -79,7 +80,7 @@ jobs:
           done
 
   omni-router-mainnet-fork:
-    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.simulation_target == 'omni-router') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[omni-router-fork]')) }}
+    if: ${{ github.ref_name != 'sdteth-execution-gas-v8' && ((github.event_name == 'workflow_dispatch' && inputs.simulation_target == 'omni-router') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[omni-router-fork]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -138,3 +139,81 @@ jobs:
           path: omni-router-fork-output-v1/
           if-no-files-found: warn
           retention-days: 30
+
+  sdteth-execution-gas:
+    if: ${{ github.event_name == 'push' && github.ref_name == 'sdteth-execution-gas-v8' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+      - name: Compile and compare exact SDTETH sources on a pinned isolated Ethereum fork
+        shell: bash
+        env:
+          RPC_ETHEREUM: ${{ secrets.RPC_ETHEREUM }}
+        run: |
+          set -euo pipefail
+          : "${RPC_ETHEREUM:?Missing RPC_ETHEREUM}"
+          request=github-native-sim/sdteth-execution-gas/request.json
+          root="$RUNNER_TEMP/sdteth-input"
+          out="$RUNNER_TEMP/sdteth-evidence"
+          mkdir -p "$root/baseline" "$root/candidate" "$out"
+          cp "$request" "$out/request.json"
+          export SOURCE_COMMIT="$(jq -er .sourceCommit "$request")"
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          base="https://raw.githubusercontent.com/curveyield3/Smart-Contracts/$SOURCE_COMMIT/VAULTS/SDTETH/gas-comparison"
+          for variant in baseline candidate; do
+            curl --fail --silent --show-error --location --retry 3 --max-time 60 "$base/$variant.zip" -o "$root/$variant.zip"
+            expected="$(jq -er --arg key "$variant" '.[$key+"Sha256"]' "$request")"
+            echo "$expected  $root/$variant.zip" | sha256sum -c -
+            unzip -tqq "$root/$variant.zip"
+            unzip -qq "$root/$variant.zip" -d "$root/$variant"
+          done
+          curl --fail --silent --show-error --location --retry 3 --max-time 60 "$base/verified-dependencies.json" -o "$root/verified-dependencies.json"
+          test "$(git hash-object "$root/verified-dependencies.json")" = "$(jq -er .dependenciesBlob "$request")"
+          npm install --prefix "$RUNNER_TEMP/sdteth-deps" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund ethers@6.15.0 solc@0.8.28
+          export ETHERS_PATH="$RUNNER_TEMP/sdteth-deps/node_modules/ethers"
+          export SOLC_PATH="$RUNNER_TEMP/sdteth-deps/node_modules/solc"
+          test "$(timeout 30s cast chain-id --rpc-url "$RPC_ETHEREUM")" = 1
+          block="$(timeout 30s cast block-number --rpc-url "$RPC_ETHEREUM")"
+          rpc_block_hash() {
+            local number="$1" endpoint="$2" hex response
+            printf -v hex "0x%x" "$number"
+            response="$(timeout 30s cast rpc --rpc-url "$endpoint" eth_getBlockByNumber "$hex" false)"
+            printf "%s" "$response" | jq -er '(.result // .) | .hash | select(type == "string")'
+          }
+          hash="$(rpc_block_hash "$block" "$RPC_ETHEREUM")"
+          [[ "$block" =~ ^[0-9]+$ && "$hash" =~ ^0x[0-9a-fA-F]{64}$ ]]
+          export FORK_BLOCK="$block" FORK_HASH="$hash"
+          printf 'chain=1 block=%s hash=%s\n' "$block" "$hash" | tee "$out/preflight.log"
+          anvil --host 127.0.0.1 --port 8545 --chain-id 1 --fork-url "$RPC_ETHEREUM" --fork-block-number "$block" --silent > "$out/anvil.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do if [ "$(timeout 5s cast chain-id --rpc-url http://127.0.0.1:8545 2>/dev/null || true)" = 1 ]; then break; fi; sleep 2; done
+          test "$(rpc_block_hash "$block" http://127.0.0.1:8545)" = "$hash"
+          for addr in 0x73968b9a57c6e53d41345fd57a6e6ae27d6cdb2f 0xa19bf6fbf05624282cb6ed498f4761f22e084edd 0x0df3604071c080edd761c4bb19e5dc909df5c8f2 0xab989d9daa0279e123d453204545be556f2d3072; do
+            upstream="$(timeout 30s cast code "$addr" --block "$block" --rpc-url "$RPC_ETHEREUM")"
+            test "$upstream" != 0x
+            test "$upstream" = "$(timeout 30s cast code "$addr" --rpc-url http://127.0.0.1:8545)"
+            echo "Verified live fork dependency: $addr" >> "$out/preflight.log"
+          done
+          unset RPC_ETHEREUM
+          node --check github-native-sim/sdteth-execution-gas/run.cjs
+          node github-native-sim/sdteth-execution-gas/run.cjs "$root" "$out/comparison.json" | tee "$out/runner.log"
+          test "$(jq -er .status "$out/comparison.json")" = PASS
+      - name: Retain exact fork and before-after gas evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdteth-execution-gas-${{ github.run_id }}
+          path: ${{ runner.temp }}/sdteth-evidence/
+          if-no-files-found: error
+          retention-days: 14

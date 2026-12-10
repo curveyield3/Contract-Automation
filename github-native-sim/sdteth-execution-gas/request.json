@@ -1,0 +1,9 @@
+{
+  "sourceCommit": "59bd7cdbcfd7fc2c8343d8c7d7030b82fad374dc",
+  "baselineSha256": "7d59a7121daaefd8f4d73305eb8e177bdbbc0966b030cb8f89ccc2dd1119cfca",
+  "candidateSha256": "c454f962c040b38bf2f0ceef6587acbb074eb395293f1eca031da940b36d759f",
+  "dependenciesBlob": "cf56b37bdfb1edd12dc11e97118ad62bf42b1dee",
+  "baseline": "v7",
+  "candidate": "v8",
+  "purpose": "Same-block isolated Ethereum Anvil function receipt gas comparison; no public-chain writes"
+}
