@@ -171,12 +171,19 @@ jobs:
           chain=$(timeout 30s cast chain-id --rpc-url "$RPC_ETHEREUM")
           echo "RPC chain=$chain requested_block=$block requested_hash=$hash" >&3
           test "$chain" = 1
-          observed=$(timeout 30s cast block "$block" --rpc-url "$RPC_ETHEREUM" --json | jq -er .hash) || observed=unavailable
+          rpc_block_hash() {
+            local number="$1" endpoint="$2" hex response
+            printf -v hex "0x%x" "$number"
+            response=$(timeout 30s cast rpc --rpc-url "$endpoint" eth_getBlockByNumber "$hex" false) || return 1
+            printf "%s" "$response" | jq -er '(.result // .) | .hash | select(type == "string")'
+          }
+          observed=$(rpc_block_hash "$block" "$RPC_ETHEREUM") || observed=unavailable
           echo "RPC requested-block hash=$observed" >&3
           if test "$observed" != "$hash"; then
             echo "Requested pin differs from authenticated RPC; repinning live qualification to authenticated head, with all original state preconditions retained" >&3
             block=$(timeout 30s cast block-number --rpc-url "$RPC_ETHEREUM")
-            hash=$(timeout 30s cast block "$block" --rpc-url "$RPC_ETHEREUM" --json | jq -er .hash)
+            echo "Authenticated head block=$block" >&3
+            hash=$(rpc_block_hash "$block" "$RPC_ETHEREUM")
           fi
           [[ "$block" =~ ^[0-9]+$ && "$hash" =~ ^0x[0-9a-fA-F]{64}$ ]]
           echo "Selected block=$block hash=$hash" >&3
@@ -188,7 +195,7 @@ jobs:
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           for i in $(seq 1 60); do if [ "$(timeout 5s cast chain-id --rpc-url http://127.0.0.1:8545 2>/dev/null || true)" = 1 ]; then break; fi; sleep 2; done
-          test "$(timeout 20s cast block "$block" --rpc-url http://127.0.0.1:8545 --json | jq -er .hash)" = "$hash"
+          test "$(rpc_block_hash "$block" http://127.0.0.1:8545)" = "$hash"
           unset RPC_ETHEREUM
           node github-native-sim/ethereum-market-deployment-v1/run_v1.cjs "$req" "$RUNNER_TEMP/market-evidence/result_v1.json" | tee "$RUNNER_TEMP/market-evidence/runner.log"
       - name: Retain exact fork evidence
