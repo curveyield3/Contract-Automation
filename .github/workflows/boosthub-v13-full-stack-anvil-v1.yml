@@ -9,6 +9,7 @@ on:
       - 'github-native-sim/omni-router-fork-v1/**'
       - 'github-native-sim/ethereum-market-deployment-v1/request_v1.json'
       - 'github-native-sim/ethereum-market-deployment-v1/run_v1.cjs'
+      - 'github-native-sim/ethereum-market-deployment-v1/llama_v1.cjs'
   workflow_dispatch:
     inputs:
       simulation_target:
@@ -189,15 +190,23 @@ jobs:
           echo "Selected block=$block hash=$hash" >&3
           req="$RUNNER_TEMP/ethereum-market-request.json"
           jq --argjson block "$block" --arg hash "$hash" '.block=$block | .blockHash=$hash' "$original" > "$req"
-          npm install --prefix "$RUNNER_TEMP/market-deps" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund ethers@6.15.0
+          npm install --prefix "$RUNNER_TEMP/market-deps" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund ethers@6.15.0 solc@0.8.28
           export ETHERS_PATH="$RUNNER_TEMP/market-deps/node_modules/ethers"
+          export SOLC_PATH="$RUNNER_TEMP/market-deps/node_modules/solc"
           anvil --host 127.0.0.1 --port 8545 --chain-id 1 --fork-url "$RPC_ETHEREUM" --fork-block-number "$block" --silent > "$RUNNER_TEMP/market-evidence/anvil.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           for i in $(seq 1 60); do if [ "$(timeout 5s cast chain-id --rpc-url http://127.0.0.1:8545 2>/dev/null || true)" = 1 ]; then break; fi; sleep 2; done
           test "$(rpc_block_hash "$block" http://127.0.0.1:8545)" = "$hash"
           unset RPC_ETHEREUM
-          node github-native-sim/ethereum-market-deployment-v1/run_v1.cjs "$req" "$RUNNER_TEMP/market-evidence/result_v1.json" | tee "$RUNNER_TEMP/market-evidence/runner.log"
+          MARKET_CONTINUATION=1 node github-native-sim/ethereum-market-deployment-v1/run_v1.cjs "$req" "$RUNNER_TEMP/market-evidence/result_v1.json" | tee "$RUNNER_TEMP/market-evidence/runner.log"
+          sourcebase="https://raw.githubusercontent.com/curveyield3/Smart-Contracts/3c250e8d72acaa9d0e44a16af7b0c6b42a971942/Markets/Custom%20Deployed%20Market%20Contracts/ethereum"
+          curl --fail --location --retry 3 --max-time 60 "$sourcebase/sources/CysdCRVOracleAndRateCalculator_v1.sol" -o "$RUNNER_TEMP/cysdcrv-oracle.sol"
+          curl --fail --location --retry 3 --max-time 60 "$sourcebase/build-inputs/HyperbolicDynamicMP_verified_v1.json" -o "$RUNNER_TEMP/llama-policy.json"
+          python3 -m venv "$RUNNER_TEMP/llama-vyper"
+          "$RUNNER_TEMP/llama-vyper/bin/pip" install --disable-pip-version-check vyper==0.4.3
+          "$RUNNER_TEMP/llama-vyper/bin/vyper-json" "$RUNNER_TEMP/llama-policy.json" > "$RUNNER_TEMP/llama-policy-artifact.json"
+          node github-native-sim/ethereum-market-deployment-v1/llama_v1.cjs "$req" "$RUNNER_TEMP/cysdcrv-oracle.sol" "$RUNNER_TEMP/llama-policy-artifact.json" "$RUNNER_TEMP/market-evidence/llama_v1.json" | tee "$RUNNER_TEMP/market-evidence/llama.log"
       - name: Retain exact fork evidence
         if: always()
         uses: actions/upload-artifact@v4
