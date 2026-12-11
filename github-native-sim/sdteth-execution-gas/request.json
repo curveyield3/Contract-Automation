@@ -1,9 +1,9 @@
 {
-  "sourceCommit": "59bd7cdbcfd7fc2c8343d8c7d7030b82fad374dc",
-  "baselineSha256": "7d59a7121daaefd8f4d73305eb8e177bdbbc0966b030cb8f89ccc2dd1119cfca",
-  "candidateSha256": "c454f962c040b38bf2f0ceef6587acbb074eb395293f1eca031da940b36d759f",
-  "dependenciesBlob": "cf56b37bdfb1edd12dc11e97118ad62bf42b1dee",
-  "baseline": "v7",
-  "candidate": "v8",
-  "purpose": "Same-block isolated Ethereum Anvil function receipt gas comparison; no public-chain writes"
+  "sourceCommit": "7bc978bdda03d510961410e919ba87cf2da6d994",
+  "baselineSha256": "c695239d04d4c84046c730828b7183b58d64809a5bf3178a1df9a2e576b816f4",
+  "candidateSha256": "ea292104afcffd4f9a8b7c42246336c661e4a75b33cb8ea553320090f85233bf",
+  "dependenciesBlob": "874d820109100b382bb5da926c77f1353f3992b8",
+  "baseline": "v10",
+  "candidate": "v11",
+  "purpose": "Same-block isolated Ethereum Anvil direct settlement and deployment comparison; no public-chain writes"
 }
