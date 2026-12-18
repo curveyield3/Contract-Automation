@@ -194,8 +194,8 @@ const leaseProbeSource='// SPDX-License-Identifier: UNLICENSED\n'+
 ' function close(uint256 id) external {require(escrow.depositor(id)==msg.sender);delete fees[id];escrow.clear(id);}\n'+
 '}\n';
 // Blueprint v3 increment; source identity is immutable for this receipt.
-const MERCHANT_COMPILE_REF='74272783d03af5abfd0d0a6289c95cca3cd6b757';
-const MERCHANT_COMPILE_HASHES={"FXNBoostAccountant":"b6b12efec01f3672595fce0c1d47e31be52921d04f19add1d20ba8825ff003e5","FXNBoostEscrow":"a5ea7a180c62748730d328d8cb5502a02974709831c4d9c03fcd8dcc53a299f8","FXNBoostShareMerchant":"86a7ef35e438ee655f17e139fd20fa1eec1fbd264a2cc918cf187272c9ce7c58"};
+const MERCHANT_COMPILE_REF='24cde10207e56423c7098790d78199d6061a9396';
+const MERCHANT_COMPILE_HASHES={"FXNBoostAccountant":"c9c353992d0d07940c14c32168acbcee1775598091edec6944767d6de5193821","FXNBoostEscrow":"a5ea7a180c62748730d328d8cb5502a02974709831c4d9c03fcd8dcc53a299f8","FXNBoostShareMerchant":"86a7ef35e438ee655f17e139fd20fa1eec1fbd264a2cc918cf187272c9ce7c58"};
 
 // Component fixtures only. No custody, commercial parameters, native writes or executable security reproductions.
 const sampleFixtureSource=`// SPDX-License-Identifier: UNLICENSED
