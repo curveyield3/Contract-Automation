@@ -373,6 +373,8 @@ async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
     const q2=await trader.quote(m.gauge,who,lpAllocation,2);
     const creditTopUp=UNIT;
     await step('approve the custody for next expiry fixture',()=>pair.approve(merchantAddress,q2.collateral));
+    if(await fxn.allowance(who,merchantAddress)!==0n)
+      await step('reset leftover FXN allowance before a new approval',()=>fxn.approve(merchantAddress,0n));
     await step('approve next opening and future credit',()=>fxn.approve(merchantAddress,q2.initialRent+creditTopUp));
     await step('open lease to exercise renewal at expiry',()=>trader.openLease(m.gauge,who,lpAllocation,2,q2.initialRent,q2.collateral));
     const oldId=await acct.leaseOf(m.gauge,who);
