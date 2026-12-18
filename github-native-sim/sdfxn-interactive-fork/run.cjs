@@ -124,7 +124,7 @@ async function fundedVaultCycle(m,failures,custody=false){
   assert(m,'FXN/sdFXN vault registration failed');
   const user=await P.getSigner(1),who=await user.getAddress();
   const donor='0xabc6a4e345801cb5f57629e79cd5eb2e9e514e98';
-  const pair=new E.Contract(m.asset,[...ERC,'function coins(uint256) view returns(address)','function calc_token_amount(uint256[2],bool) view returns(uint256)','function add_liquidity(uint256[2],uint256,address) returns(uint256)','function allowance(address,address) view returns(uint256)'],user);
+  const pair=new E.Contract(m.asset,[...ERC,'function coins(uint256) view returns(address)','function calc_token_amount(uint256[2],bool) view returns(uint256)','function add_liquidity(uint256[2],uint256,address) returns(uint256)','function allowance(address,address) view returns(uint256)','function get_dy(int128,int128,uint256) view returns(uint256)','function exchange(int128,int128,uint256,uint256,address) returns(uint256)','function fee() view returns(uint256)','event AddLiquidity(address indexed provider,uint256[2] token_amounts,uint256[2] fees,uint256 invariant,uint256 token_supply)','event TokenExchange(address indexed buyer,int128 sold_id,uint256 tokens_sold,int128 bought_id,uint256 tokens_bought)'],user);
   const coins=[await pair.coins(0),await pair.coins(1)];
   const fxnIndex=coins.findIndex(x=>x.toLowerCase()===A.fxn);
   assert(fxnIndex>=0);
@@ -147,7 +147,7 @@ async function fundedVaultCycle(m,failures,custody=false){
   const step=async(label,submit,check)=>{
     const before=await state(),receipt=await tx(label,submit()),after=await state();
     report.actions.push({label,before,after,hash:receipt.hash,block:receipt.blockNumber,gas:receipt.gasUsed,logs:receipt.logs.map(x=>({address:x.address,data:x.data,topics:x.topics}))});
-    save();check?.(before,after);
+    save();check?.(before,after,receipt);
     return after;
   };
   const qty=E.parseEther(custody?'40':'20'),half=E.parseEther('10');
@@ -164,11 +164,54 @@ async function fundedVaultCycle(m,failures,custody=false){
   amounts[fxnIndex]=half;amounts[sdIndex]=sdUse;
   await step('Approve FXN to Curve pool',()=>fxn.approve(m.asset,half),(a,b)=>eq(b.pairFxnAllowance,half));
   await step('Approve sdFXN to Curve pool',()=>sd.approve(m.asset,sdUse),(a,b)=>eq(b.pairSdFxnAllowance,sdUse));
-  const quoted=await pair.calc_token_amount(amounts,true);
-  const minimum=quoted*99n/100n;assert(minimum>0n);
+  const poolEvent=(receipt,name)=>{
+    const event=receipt.logs.filter(log=>log.address.toLowerCase()===m.asset.toLowerCase()).map(log=>pair.interface.parseLog(log)).find(e=>e?.name===name);
+    assert(event,'Missing Curve pool event '+name);return event.args;
+  };
+  const unchanged=async(label,call)=>{
+    const before=await state();
+    await assert.rejects(call,e=>e.code==='CALL_EXCEPTION');
+    const after=await state();eq(json(before),json(after));
+    return {label,before,after};
+  };
+  const swapInput=E.parseEther('1');
+  const forkBranch=await rpc('evm_snapshot');
+  const swapQuoted=await pair.get_dy(fxnIndex,sdIndex,swapInput);
+  assert(swapQuoted>0n);
+  const swapMin=swapQuoted*99n/100n;
+  const rejectedSwap=await unchanged('swap rejects a net-output floor above its quote',
+    ()=>pair.exchange.staticCall(fxnIndex,sdIndex,swapInput,swapQuoted+1n,who));
+  report.conversion={pool:m.asset,implementation:'0xc629a01ec23ab04e1050500a3717a2a5c0701497',feeScale:10n**10n,poolFee:await pair.fee(),
+    configuredToleranceBps:100,swap:{snapshot:forkBranch,input:swapInput,quotedNetOutput:swapQuoted,minOut:swapMin,rejectedSwap}};
+  await step('swap FXN to sdFXN at fee-inclusive minimum on isolated branch',()=>pair.exchange(fxnIndex,sdIndex,swapInput,swapMin,who),(a,b,r)=>{
+    const event=poolEvent(r,'TokenExchange');
+    eq(event.sold_id,BigInt(fxnIndex));eq(event.bought_id,BigInt(sdIndex));eq(event.tokens_sold,swapInput);
+    eq(a.userFxn-b.userFxn,swapInput);eq(b.userSdFxn-a.userSdFxn,event.tokens_bought);
+    assert(event.tokens_bought>=swapMin);
+    report.conversion.swap.actualOut=event.tokens_bought;save();
+  });
+  assert(await rpc('evm_revert',[forkBranch]));
+  eq(json(await state()),json(rejectedSwap.before));
+  report.conversion.swap.branchRestored=true;
+
+  // This exact pool's calc_token_amount excludes liquidity fees, unlike some newer Curve implementations.
+  const gross=await pair.calc_token_amount(amounts,true);
+  const net=await pair.add_liquidity.staticCall(amounts,0n,who);
+  assert(gross>=net&&net>0n);
+  const minimum=net*99n/100n;assert(minimum>0n);
+  const rejectedMint=await unchanged('mint rejects a floor above fee-inclusive executable output',
+    ()=>pair.add_liquidity.staticCall(amounts,net+1n,who));
+  report.conversion.deposit={grossQuote: gross, netSimulation:net,minOut:minimum,
+    feeExcludedFromQuote:gross-net,rejectedMint};
+  if(gross>net)report.conversion.deposit.rejectedGross=await unchanged('fee-free LP quote is too high as a minimum',
+    ()=>pair.add_liquidity.staticCall(amounts,gross,who));
   let lp;
-  await step('Mint real Curve LP',()=>pair.add_liquidity(amounts,minimum,who),(a,b)=>{
+  await step('Mint real Curve LP with fee-inclusive slippage minimum',()=>pair.add_liquidity(amounts,minimum,who),(a,b,r)=>{
+    const observed=poolEvent(r,'AddLiquidity');
     lp=b.userLP-a.userLP;assert(lp>=minimum);eq(a.userFxn-b.userFxn,half);eq(a.userSdFxn-b.userSdFxn,sdUse);
+    eq(BigInt(observed.token_amounts[fxnIndex]),half);eq(BigInt(observed.token_amounts[sdIndex]),sdUse);
+    report.conversion.deposit.actualLP=lp;
+    report.conversion.deposit.coinFees=observed.fees.toArray();save();
   });
   await step('Approve LP to registered RewardVault',()=>pair.approve(m.vault,lp),(a,b)=>eq(b.vaultAllowance,lp));
   if(custody)await fundedLeaseCustody(m,user,pair,fxn,vault,lp,report,save);
@@ -182,6 +225,8 @@ async function fundedVaultCycle(m,failures,custody=false){
   const redeemPreview=await vault.redeem.staticCall(shares,who,who);
   eq(redeemPreview,depositAmount);
   const redeemEstimate=await vault.redeem.estimateGas(shares,who,who);
+  if(custody) await estimateProbe('RewardVault.redeem',state,(gasLimit)=>vault.redeem(shares,who,who,{gasLimit}),
+    redeemEstimate,report,save);
   try {
   await step('Redeem all newly minted RewardVault shares',()=>vault.redeem(shares,who,who,{gasLimit:redeemEstimate*2n}),(a,b)=>{
     eq(b.userShares,beforeDeposit.userShares);eq(b.userLP,beforeDeposit.userLP);eq(b.totalAssets,beforeDeposit.totalAssets);
@@ -197,6 +242,38 @@ async function fundedVaultCycle(m,failures,custody=false){
   }
   report.passed=true;save();record('FUNDED_VAULT_RESULT',{actions:report.actions.length,pin:report.pin,lp:depositAmount,shares});
  }catch(e){report.error=safeErr(e);save();throw e;}
+}
+
+
+// Compare estimated versus mined execution on a disposable fork branch without changing vault source or pricing.
+async function estimateProbe(label, state, send, gas, report, save){
+  const snapshot=await rpc('evm_snapshot'), before=await state();
+  const c={label,snapshot,estimate:gas,preState:before};
+  report.gasEstimationProbes??=[];report.gasEstimationProbes.push(c);save();
+  let sent;
+  try{
+    sent=await send(gas);
+    const receipt=await sent.wait();
+    c.tx=receipt.hash;c.gasUsed=receipt.gasUsed;c.status=receipt.status;
+    c.postState=await state();
+  }catch(error){
+    const receipt=error.receipt;
+    c.tx=receipt?.hash??sent?.hash??null;c.gasUsed=receipt?.gasUsed??null;c.status=receipt?.status??null;
+    c.failed=safeErr(error);c.postState=await state();eq(json(c.preState),json(c.postState));
+    if(c.tx){
+      try{
+        const trace=await rpc('debug_traceTransaction',[c.tx,{tracer:'callTracer'}]);
+        const compact=(node)=>({to:node.to,gas:node.gas,gasUsed:node.gasUsed,error:node.error,
+          reason:node.revertReason,calls:(node.calls??[]).map(compact)});
+        c.trace=compact(trace);
+      }catch(traceError){c.traceUnavailable=safeErr(traceError);}
+    }
+  }finally{
+    assert(await rpc('evm_revert',[snapshot]));
+    eq(json(await state()),json(before));
+    c.snapshotRestored=true;save();
+    record('ESTIMATE_PROBE',{label,estimate:c.estimate,gasUsed:c.gasUsed,status:c.status,failed:c.failed,trace:c.trace,traceUnavailable:c.traceUnavailable});
+  }
 }
 
 async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
@@ -393,7 +470,10 @@ async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
     await step('open lease to exercise renewal at expiry',()=>trader.openLease(m.gauge,who,lpAllocation,2,q2.initialRent,q2.collateral));
     const oldId=await acct.leaseOf(m.gauge,who);
     eq(oldId,2n);
-    await step('fund refundable FXN credit in the existing receipt',()=>trader.pay(oldId,creditTopUp));
+    const payEstimate=await trader.pay.estimateGas(oldId,creditTopUp);
+    await estimateProbe('Merchant.pay on the renewal fixture',balances,
+      (gasLimit)=>trader.pay(oldId,creditTopUp,{gasLimit}),payEstimate,report,save);
+    await step('fund refundable FXN credit in the existing receipt',()=>trader.pay(oldId,creditTopUp,{gasLimit:payEstimate*2n}));
     const old=await acct.leaseTerms(oldId);
     await reject('renewal before expiry preserves receipt and all funds',()=>trader.renewLease.staticCall(oldId,lpAllocation,2,UNIT,q2.collateral,true));
     for(let nextEpoch=epoch+1n;nextEpoch<=old.end/W;nextEpoch++){
