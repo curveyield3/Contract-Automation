@@ -205,3 +205,93 @@ jobs:
             f="$RUNNER_TEMP/sdfxn-$name.pid"
             if [ -f "$f" ]; then kill "$(cat "$f")" 2>/dev/null || true; fi
           done
+
+  direct-gauge:
+    if: github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-direct-gauge]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.5.1
+      - name: Isolated direct gauge deposit and full exit
+        timeout-minutes: 3
+        env:
+          SOURCE_RPC: ${{ secrets.RPC_ETHEREUM }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/direct-gauge"
+          out="$RUNNER_TEMP/direct-gauge"
+          export EVIDENCE="$out"
+          printf '{"status":"starting","run":"%s","commit":"%s"}\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" > "$out/report.json"
+          exec > >(tee -a "$out/run.log") 2>&1
+          : "${SOURCE_RPC:?Missing archive RPC}"
+          export BLOCK=26599198
+          url=http://127.0.0.1:8545
+          test "$(timeout 10 cast chain-id --rpc-url "$SOURCE_RPC")" = 1
+          anvil --host 127.0.0.1 --port 8545 --chain-id 31337 --fork-url "$SOURCE_RPC" --fork-block-number "$BLOCK" --silent > "$out/anvil.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          timeout 40 npm install --prefix "$RUNNER_TEMP/sdfxn-deps" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund ethers@6.15.0
+          export ETHERS_PATH="$RUNNER_TEMP/sdfxn-deps/node_modules/ethers"
+          test "$(timeout 10 cast chain-id --rpc-url "$url")" = 31337
+          timeout --kill-after=5s 110s node <<'NODE'
+          const {strict:a}=require('node:assert'),fs=require('node:fs'),E=require(process.env.ETHERS_PATH);
+          const p=new E.JsonRpcProvider('http://127.0.0.1:8545',31337,{staticNetwork:true,cacheTimeout:-1});
+          const g='0x5b1d12365bec01b8b672ee45912d1bbc86305dba', lp='0x28ca243dc0ac075dd012fcf9375c25d18a844d96';
+          const fxn='0x365accfca291e7d3914637abf1f7635db165bb09', donor='0xabc6a4e345801cb5f57629e79cd5eb2e9e514e98', manager='0x06688ac314da737a1e9841b374f393a7982fa6d1';
+          const report={status:'running',run:process.env.GITHUB_RUN_ID,commit:process.env.GITHUB_SHA,chain:31337,sourceChain:1,block:Number(process.env.BLOCK),gauge:g,lp,fxn,manager,donor,actions:[]};
+          const j=o=>JSON.stringify(o,(_,v)=>typeof v==='bigint'?v.toString():v,2);
+          const save=()=>fs.writeFileSync(process.env.EVIDENCE+'/report.json',j(report));
+          function equalAddr(v,w){a.equal(v.toLowerCase(),w.toLowerCase());}
+          async function main(){
+            const info=await p.send('anvil_nodeInfo',[]);a.ok(info.forkConfig||info.fork_config);
+            a.equal(await p.send('eth_chainId',[]),'0x7a69');
+            report.blockHash=(await p.getBlock(report.block)).hash;
+            a.equal(report.blockHash,'0x115e0ab0a794b518f815dba91b4a11c82c9bd3408c187cbb8e93900ac6571ba6');
+            report.stage='bind exact gauge and stake token';
+            const s=await p.getSigner(1), who=await s.getAddress();report.user=who;
+            const erc=['function balanceOf(address) view returns(uint256)','function approve(address,uint256) returns(bool)','function allowance(address,address) view returns(uint256)','function totalSupply() view returns(uint256)','function transfer(address,uint256) returns(bool)'];
+            const t=new E.Contract(fxn,erc,s);
+            const pool=new E.Contract(lp,[...erc,'function coins(uint256) view returns(address)','function add_liquidity(uint256[2],uint256,address) returns(uint256)'],s);
+            const gauge=new E.Contract(g,['function deposit(uint256)','function withdraw(uint256)','function stakingToken() view returns(address)','function balanceOf(address) view returns(uint256)','function totalSupply() view returns(uint256)'],s);
+            equalAddr(await gauge.stakingToken(),lp);
+            const state=async()=>({userFXN:await t.balanceOf(who),donorFXN:await t.balanceOf(donor),poolFXN:await t.balanceOf(lp),userLP:await pool.balanceOf(who),gaugeLP:await pool.balanceOf(g),managerLP:await pool.balanceOf(manager),lpSupply:await pool.totalSupply(),userGauge:await gauge.balanceOf(who),gaugeSupply:await gauge.totalSupply(),allowanceMint:await t.allowance(who,lp),allowanceGauge:await pool.allowance(who,g)});
+            async function step(label,expected,submit,check){
+              report.stage=label;const item={label,expected,before:await state(),status:'sent-or-pending'};report.actions.push(item);save();
+              const tx=await submit();item.hash=tx.hash;save();const r=await tx.wait();item.receipt={hash:r.hash,block:r.blockNumber,blockHash:r.blockHash,gas:r.gasUsed,status:r.status,logs:r.logs.map(x=>({address:x.address,data:x.data,topics:x.topics}))};item.after=await state();save();
+              a.equal(r.status,1);check(item.before,item.after);item.status='pass';save();
+            }
+            const qty=E.parseEther('5');const index=(await Promise.all([pool.coins(0),pool.coins(1)])).findIndex(c=>c.toLowerCase()===fxn);a.ok(index===0||index===1);
+            a.ok(await t.balanceOf(donor)>=qty);
+            await p.send('anvil_impersonateAccount',[donor]);
+            try{
+              const donorSigner=new E.JsonRpcSigner(p,donor);
+              await p.send('anvil_setBalance',[donor,E.toQuantity(E.parseEther('1'))]);
+              await step('Fund fixture from existing FXN',{qty},()=>t.connect(donorSigner).transfer(who,qty),(b,c)=>{a.equal(c.userFXN-b.userFXN,qty);a.equal(b.donorFXN-c.donorFXN,qty);});
+            }finally{await p.send('anvil_stopImpersonatingAccount',[donor]);}
+            await step('Approve pool for the FXN input',{poolAllowance:qty},()=>t.approve(lp,qty),(_,c)=>a.equal(c.allowanceMint,qty));
+            const amounts=[0n,0n];amounts[index]=qty;
+            const quoted=await pool.add_liquidity.staticCall(amounts,0n,who);a.ok(quoted>0n);
+            const min=quoted*99n/100n;
+            await step('Mint Curve LP from FXN',{minimumLP:min},()=>pool.add_liquidity(amounts,min,who),(b,c)=>{a.equal(b.userFXN-c.userFXN,qty);a.ok(c.userLP-b.userLP>=min);});
+            const amount=(await pool.balanceOf(who))/2n;a.ok(amount>0n);
+            await step('Approve exact LP for native gauge',{gaugeAllowance:amount},()=>pool.approve(g,amount),(_,c)=>a.equal(c.allowanceGauge,amount));
+            await step('Direct wallet to f(x) gauge',{walletLPDelta:-amount,userGaugeDelta:amount,gaugeSupplyDelta:amount,allowance:0n},()=>gauge.deposit(amount,{gasLimit:1600000n}),(b,c)=>{a.equal(b.userLP-c.userLP,amount);a.equal(c.userGauge-b.userGauge,amount);a.equal(c.gaugeSupply-b.gaugeSupply,amount);a.equal(c.allowanceGauge,0n);a.equal(c.lpSupply,b.lpSupply);});
+            await step('Withdraw entire direct gauge stake',{walletLPDelta:amount,userGauge:0n,gaugeSupplyDelta:-amount},()=>gauge.withdraw(amount,{gasLimit:1600000n}),(b,c)=>{a.equal(c.userLP-b.userLP,amount);a.equal(c.userGauge,0n);a.equal(b.gaugeSupply-c.gaugeSupply,amount);a.equal(c.lpSupply,b.lpSupply);});
+            report.status='pass';report.stage='complete';save();
+          }
+          main().catch(e=>{report.status='failed';report.error={name:e.name,message:e.shortMessage||String(e.message).slice(0,500),code:e.code||null,data:typeof e.data==='string'?e.data:null,receipt:e.receipt?{hash:e.receipt.hash,block:e.receipt.blockNumber,status:e.receipt.status,gas:e.receipt.gasUsed}:null};save();console.error(j(report.error));process.exitCode=1;}).finally(()=>p.destroy());
+          NODE
+      - name: Preserve direct-gauge checks and errors
+        if: always()
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdfxn-direct-gauge-${{ github.run_id }}
+          path: ${{ runner.temp }}/direct-gauge/
+          if-no-files-found: warn
