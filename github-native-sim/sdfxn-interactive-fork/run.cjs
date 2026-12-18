@@ -240,6 +240,7 @@ async function fundedVaultCycle(m,failures,custody=false){
     report.redeemFailure={gasEstimate:redeemEstimate,gasUsed:error.receipt?.gasUsed??null,hash:error.receipt?.hash??null,diagnostic,state:await state()};
     record('REDEEM_FAILED',report.redeemFailure);save();throw error;
   }
+  if(custody)await nonPeggedPriceProbe(user,report,save);
   report.passed=true;save();record('FUNDED_VAULT_RESULT',{actions:report.actions.length,pin:report.pin,lp:depositAmount,shares});
  }catch(e){report.error=safeErr(e);save();throw e;}
 }
@@ -274,6 +275,106 @@ async function estimateProbe(label, state, send, gas, report, save){
     c.snapshotRestored=true;save();
     record('ESTIMATE_PROBE',{label,estimate:c.estimate,gasUsed:c.gasUsed,status:c.status,failed:c.failed,trace:c.trace,traceUnavailable:c.traceUnavailable});
   }
+}
+
+
+async function nonPeggedPriceProbe(user,report,save) {
+  // Independent preparatory quote path, not a swap inside Merchant or RewardVault.
+  await verifyFork();
+  const snapshot=await rpc('evm_snapshot');
+  const provider=await P.getSigner(5), u=await user.getAddress(), v=await provider.getAddress();
+  const cp='0xc15f285679a1ef2d25f53d4cbd0265e1d02f2a92', wethAddress='0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2';
+  const expectedLP='0xe06a65e09ae18096b99770a809ba175fa05960e2';
+  const curve=new E.Contract(cp,[
+    'function coins(uint256) view returns(address)','function token() view returns(address)',
+    'function balances(uint256) view returns(uint256)','function get_dy(uint256,uint256,uint256) view returns(uint256)',
+    'function calc_token_amount(uint256[2]) view returns(uint256)','function fee() view returns(uint256)',
+    'function price_scale() view returns(uint256)','function price_oracle() view returns(uint256)',
+    'function exchange(uint256,uint256,uint256,uint256,bool,address) returns(uint256)',
+    'function add_liquidity(uint256[2],uint256,bool,address) returns(uint256)',
+    'event TokenExchange(address indexed buyer,uint256 sold_id,uint256 tokens_sold,uint256 bought_id,uint256 tokens_bought)',
+    'event AddLiquidity(address indexed provider,uint256[2] token_amounts,uint256 fee,uint256 token_supply)'
+  ],user);
+  const weth=new E.Contract(wethAddress,[...ERC,'function deposit() payable','function allowance(address,address) view returns(uint256)'],user);
+  const fxn=new E.Contract(A.fxn,[...ERC,'function allowance(address,address) view returns(uint256)'],user);
+  const lp=new E.Contract(expectedLP,ERC,user);
+  const coin0=await curve.coins(0);eq(await curve.token(),expectedLP);
+  const wi=coin0.toLowerCase()===wethAddress?0:1,fi=1-wi;
+  eq(await curve.coins(wi),wethAddress);eq(await curve.coins(fi),A.fxn);
+  const state=async()=>({
+    userWeth:await weth.balanceOf(u),traderWeth:await weth.balanceOf(v),
+    userFxn:await fxn.balanceOf(u),traderFxn:await fxn.balanceOf(v),userLP:await lp.balanceOf(u),traderLP:await lp.balanceOf(v),
+    userETH:await P.getBalance(u),traderETH:await P.getBalance(v),
+    userWethAllowance:await weth.allowance(u,cp),userFxnAllowance:await fxn.allowance(u,cp),
+    traderWethAllowance:await weth.allowance(v,cp),lpSupply:await lp.totalSupply(),
+    poolWeth:await curve.balances(wi),poolFxn:await curve.balances(fi),
+    fee:await curve.fee(),priceScale:await curve.price_scale(),priceOracle:await curve.price_oracle()
+  });
+  const start=await state();
+  const evidence={pool:cp,lp:expectedLP,snapshot,user:u,otherTrader:v,actions:[],start};
+  report.nonPegged=evidence;save();
+  const action=async(label,send,check)=>{
+    const before=await state(),receipt=await tx(label,send()),after=await state();
+    const item={label,before,after,hash:receipt.hash,block:receipt.blockNumber,gas:receipt.gasUsed,status:'RECORDED',
+      logs:receipt.logs.map(x=>({address:x.address,data:x.data,topics:x.topics}))};
+    evidence.actions.push(item);save();
+    try{item.expected=check(before,after,receipt);item.status='PASS';save();}
+    catch(e){item.error=safeErr(e);item.status='FAIL';save();throw e;}
+  };
+  const emitLog=(receipt,name)=>{
+    const a=receipt.logs.filter(x=>x.address.toLowerCase()===cp).map(x=>curve.interface.parseLog(x)).find(x=>x?.name===name);
+    assert(a,'missing Curve '+name);return a.args;
+  };
+  const trial=E.parseEther('1'), shifted=E.parseEther('20');
+  try{
+    await action('wrap actual ETH for FXN/WETH quote protection',()=>weth.deposit({value:trial*2n}),(a,b)=>{
+      eq(b.userWeth-a.userWeth,trial*2n);return {wrapped:trial*2n};
+    });
+    await action('fund other isolated trader with actual WETH',()=>weth.connect(provider).deposit({value:shifted}),(a,b)=>{
+      eq(b.traderWeth-a.traderWeth,shifted);return {wrapped:shifted};
+    });
+    await action('approve user WETH once for the swap and liquidity mint',()=>weth.approve(cp,trial*2n),(a,b)=>{
+      eq(b.userWethAllowance,trial*2n);return {allowance:trial*2n};
+    });
+    await action('approve other trader WETH for independent pool price change',()=>weth.connect(provider).approve(cp,shifted),(a,b)=>{
+      eq(b.traderWethAllowance,shifted);return {allowance:shifted};
+    });
+    const old=await curve.get_dy(wi,fi,trial);
+    const otherNet=await curve.get_dy(wi,fi,shifted);
+    const otherMin=otherNet*99n/100n;
+    assert(old>0n&&otherMin>0n);
+    await action('independent fork trade changes the non-pegged price',()=>curve.connect(provider).exchange(wi,fi,shifted,otherMin,false,v),(a,b,r)=>{
+      const e=emitLog(r,'TokenExchange');
+      eq(a.traderWeth-b.traderWeth,shifted);eq(e.tokens_sold,shifted);
+      eq(b.traderFxn-a.traderFxn,e.tokens_bought);assert(e.tokens_bought>=otherMin);
+      return {minOut:otherMin,netQuote:otherNet,actual:e.tokens_bought};
+    });
+    const fresh=await curve.get_dy(wi,fi,trial), pre=await state();
+    assert(fresh<old,'ordinary trade did not produce an adverse output change at this pin');
+    await assert.rejects(()=>curve.exchange.staticCall(wi,fi,trial,old,false,u),e=>e.code==='CALL_EXCEPTION');
+    const after=await state();eq(json(pre),json(after));
+    evidence.stale={oldQuote:old,newQuote:fresh,before:pre,after,expected:'stale minimum rejects without balance changes',status:'PASS'};
+    const min=fresh*99n/100n;let received;
+    await action('execute FXN/WETH swap with a fresh fee-inclusive minimum',()=>curve.exchange(wi,fi,trial,min,false,u),(a,b,r)=>{
+      const e=emitLog(r,'TokenExchange');received=b.userFxn-a.userFxn;
+      eq(a.userWeth-b.userWeth,trial);eq(received,e.tokens_bought);assert(received>=min);
+      return {minOut:min,netQuote:fresh,actual:received};
+    });
+    await action('approve only actual FXN output for LP mint',()=>fxn.approve(cp,received),(a,b)=>{
+      eq(b.userFxnAllowance,received);return {allowance:received};
+    });
+    const amounts=[];amounts[wi]=trial;amounts[fi]=received;
+    const calc=await curve.calc_token_amount(amounts),net=await curve.add_liquidity.staticCall(amounts,0n,false,u);
+    const minLP=net*99n/100n;assert(minLP>0n);
+    await action('mint FXN/WETH LP from actual output with a fee-aware guard',()=>curve.add_liquidity(amounts,minLP,false,u),(a,b,r)=>{
+      const e=emitLog(r,'AddLiquidity');
+      eq(a.userWeth-b.userWeth,trial);eq(a.userFxn-b.userFxn,received);
+      assert(b.userLP-a.userLP>=minLP);
+      return {curveViewQuote:calc,executableQuote:net,minLP,lpMinted:b.userLP-a.userLP,eventFee:e.fee};
+    });
+    evidence.passed=true;save();
+  }catch(e){evidence.error=safeErr(e);save();throw e;}
+  finally{assert(await rpc('evm_revert',[snapshot]));eq(json(await state()),json(start));evidence.restored=true;save();}
 }
 
 async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
