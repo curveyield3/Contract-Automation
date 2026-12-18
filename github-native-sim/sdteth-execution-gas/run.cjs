@@ -45,6 +45,7 @@ async function main(){
   const mode=JSON.parse(fs.readFileSync(path.join(path.dirname(output),'request.json'),'utf8')).purpose;
   const red=mode.startsWith('RED:'); const router=mode.startsWith('ROUTER:');
   const builds={baseline:compile(red?'candidate':'baseline'),candidate:compile('candidate')};
+  if(mode.startsWith('EXPORT-V11:')) { const a=builds.baseline; report.sizes=a.sizes; report.status='PASS'; report.mode='exact compiler artifact export only'; fs.writeFileSync(path.join(path.dirname(output),'sdteth-v11-compiler-artifacts.json'),json({sourceCommit:report.sourceCommit,compiler:report.compiler,sizes:a.sizes,vault:a.vault,strategy:a.strategy})+'\n'); save(); return; }
   // Both variants use the direct v11 constructor and unchanged Yearn strategy for the reward comparison.
   report.sizes={baseline:builds.baseline.sizes,candidate:builds.candidate.sizes};console.log('SDT_SIZE',JSON.stringify(report.sizes));save();
   const accounts=await Promise.all(Array.from({length:7},(_,i)=>provider.getSigner(i)));
