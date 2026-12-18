@@ -222,6 +222,15 @@ contract SampleReceipt is IFXNBoostPaymentReader {
    return DepositRecord(depositor,address(0),address(0),deposited,paid,0,taxed,0);
  }
 }
+contract HolderRegistryFixture {
+ address immutable admitted; address immutable holder;
+ constructor(address gauge_,address locker_){admitted=gauge_;holder=locker_;}
+ function locker(bytes4) external view returns(address){return holder;}
+ function gauge(address gauge_) external view returns(address,address,address,bytes4,bool){
+   require(gauge_==admitted);
+   return(admitted,address(0),address(0),bytes4(keccak256("FXN")),false);
+ }
+}
 contract SampleMerchant {
  event Result(uint8 reason,uint256 tax);
  function configure(FXNBoostAccountant a,address gauge) external {
@@ -240,6 +249,75 @@ contract SampleMerchant {
    emit Result(reason,tax);
  }
 }`;
+
+async function holderComponent(){
+ await verifyFork();
+ const pin=Number(process.env.FORK_BLOCK), hash=process.env.FORK_HASH;
+ const block=await P.getBlock(pin);
+ eq(block.hash,hash);
+ eq(hash,'0x115e0ab0a794b518f815dba91b4a11c82c9bd3408c187cbb8e93900ac6571ba6');
+ build=out();
+ const merchant=await P.getSigner(0), borrower=await P.getSigner(1), outsider=await P.getSigner(2);
+ const m=await merchant.getAddress(), b=await borrower.getAddress();
+ const gauge=pairs['fxn-sdfxn'][0];
+ for(const [address,expected] of [[A.voter,'0x8e049ab6786aed854df7ef672bfd0c6b9e006a4df566814113c4d88984e3150c'],[A.locker,'0x9a991ab9bf049b3d50404203e61b5854f0bcc87012f9e7d20e4b92a4b20ea2c8']]) eq(E.keccak256(await P.getCode(address,pin)),expected);
+ assert((await P.getCode(A.safe,pin)).length>2&&(await P.getCode(gauge,pin)).length>2);
+ const voter=new E.Contract(A.voter,['function locker() view returns(address)','function governance() view returns(address)'],P);
+ const locker=new E.Contract(A.locker,['function governance() view returns(address)'],P);
+ eq(await voter.locker(),A.locker);eq(await voter.governance(),A.safe);eq(await locker.governance(),A.voter);
+ const g=new E.Contract(gauge,['function isStakerAllowed(address,address) view returns(bool)',
+   'function getStakerVoteOwner(address) view returns(address)','function acceptSharedVote(address)',
+   'function governanceToken() view returns(address)','function balanceOf(address) view returns(uint256)',
+   'function workingBalanceOf(address) view returns(uint256)'],borrower);
+ eq(await g.governanceToken(),A.fxn);
+ const reports=[];
+ const state=async()=>({allowed:await g.isStakerAllowed(A.locker,b),voteOwner:await g.getStakerVoteOwner(b),
+   borrowerLP:await g.balanceOf(b),borrowerWorkingLP:await g.workingBalanceOf(b),holderLP:await g.balanceOf(A.locker)});
+ let v=await state();eq(v.allowed,false);eq(v.voteOwner,Z);eq(v.borrowerLP,0n);
+ const fixture=await deploy('HolderRegistryFixture',merchant,[gauge,A.locker]);
+ const adapter=await deploy('FXNBoostHolderAdapter',merchant,[m,A.safe,A.voter,A.locker,A.fxn,await fixture.getAddress()]);
+ const adapterAddress=await adapter.getAddress();
+ const safeSigner=await imp(A.safe);
+ const safe=new E.Contract(A.safe,['function enableModule(address)','function disableModule(address,address)',
+   'function isModuleEnabled(address) view returns(bool)'],safeSigner);
+ const apply=async(label,p)=>{
+   const r=await tx(label,p);
+   const st=await state();
+   reports.push({label,hash:r.hash,blockNumber:r.blockNumber,gas:r.gasUsed,state:st});
+   return st;
+ };
+ eq(await safe.isModuleEnabled(adapterAddress),false);
+ const reject=async (call, error)=>{
+   const before=json(await state());
+   await assert.rejects(call,e=>e.code==='CALL_EXCEPTION'&&(error==null||e.revert?.name===error));
+   eq(json(await state()),before);
+   reports.push({label:'rejected '+(error||'disabled module'),state:await state()});
+ };
+ await reject(()=>adapter.connect(outsider).admitGauge.staticCall(gauge),'Unauthorized');
+ await apply('admit native gauge via fork-local Safe',adapter.connect(safeSigner).admitGauge(gauge));
+ eq(await adapter.admittedGauge(gauge),true);
+ await reject(()=>adapter.shareBoost.staticCall(gauge,b),null);
+ await apply('enable narrow module on isolated fork only',safe.enableModule(adapterAddress));
+ eq(await safe.isModuleEnabled(adapterAddress),true);
+ await reject(()=>adapter.connect(outsider).shareBoost.staticCall(gauge,b),'Unauthorized');
+ v=await apply('grant native sharing through Safe, Voter and Locker',adapter.shareBoost(gauge,b));
+ eq(v.allowed,true);eq(v.voteOwner,Z);
+ await reject(()=>adapter.shareBoost.staticCall(gauge,b),'ExistingShare');
+ v=await apply('recipient accepts through native gauge',g.acceptSharedVote(A.locker));
+ eq(v.allowed,true);eq(v.voteOwner,A.locker);eq(v.borrowerLP,0n);
+ v=await apply('revoke native sharing',adapter.cancelBoost(gauge,b));
+ eq(v.allowed,false);eq(v.voteOwner,Z);
+ const z=v;
+ v=await apply('repeat revoke leaves native state unchanged',adapter.cancelBoost(gauge,b));
+ eq(json(v),json(z));
+ await apply('disable fork-local module',safe.disableModule('0x0000000000000000000000000000000000000001',adapterAddress));
+ eq(await safe.isModuleEnabled(adapterAddress),false);
+ await rpc('anvil_stopImpersonatingAccount',[A.safe]);
+ const report={scope:'D09 native fixture: actual Safe, Voter, Locker and Ethereum gauge. Unfunded borrower and registry fixture; no trade, custody, funded checkpoint, upstream authorization or production writes.',candidate:MERCHANT_COMPILE_REF,pin,hash,gauge,borrower:b,module:adapterAddress,reports};
+ fs.writeFileSync(process.env.RUNNER_TEMP+'/sdfxn-holder-component.json',json(report));
+ record('FXN_NATIVE_HOLDER_RESULT',{pin,hash,gauge,checks:reports.length,moduleDisabled:true});
+}
+
 async function sampledAccounting(){
  await verifyFork();
  const pin=Number(process.env.FORK_BLOCK), hash=process.env.FORK_HASH;
@@ -560,4 +638,4 @@ async function leaseGas(){
  fs.writeFileSync(process.env.RUNNER_TEMP+'/sdfxn-lease-gas.json',json(report));record('LEASE_GAS_RESULT',report);
 }
 
-(process.argv[2]==='setup'?setup():process.argv[2]==='serve'?gateway():process.argv[2]==='compile-lease'?compileLease():process.argv[2]==='compile-merchant'?compileLease(true):process.argv[2]==='compile-merchant-component'?compileLease(true,true):process.argv[2]==='merchant-component'?sampledAccounting():process.argv[2]==='lease-gas'?leaseGas():Promise.reject(Error('Unknown mode'))).catch(e=>{console.error(safeErr(e));process.exitCode=1});
+(process.argv[2]==='setup'?setup():process.argv[2]==='serve'?gateway():process.argv[2]==='compile-lease'?compileLease():process.argv[2]==='compile-merchant'?compileLease(true):process.argv[2]==='compile-merchant-component'?compileLease(true,true):process.argv[2]==='merchant-component'?sampledAccounting():process.argv[2]==='holder-component'?holderComponent():process.argv[2]==='lease-gas'?leaseGas():Promise.reject(Error('Unknown mode'))).catch(e=>{console.error(safeErr(e));process.exitCode=1});

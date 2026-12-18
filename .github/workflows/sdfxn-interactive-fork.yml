@@ -19,6 +19,7 @@ jobs:
     env:
       LEASE_MERCHANT_COMPILE: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-merchant-compile]') }}
       LEASE_MERCHANT_COMPONENT: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-merchant-component]') }}
+      LEASE_HOLDER_ONLY: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-holder-only]') }}
       LEASE_GAS: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[sdFXN-lease-gas]') }}
     steps:
       - name: Initialize local paths
@@ -98,7 +99,9 @@ jobs:
             export FORK_HASH="$(timeout 30 cast block "$block" --rpc-url "$SOURCE_RPC" --json | jq -er .hash)"
             test "$FORK_HASH" = "$(timeout 30 cast block "$block" --rpc-url http://127.0.0.1:8545 --json | jq -er .hash)"
             if [ "$LEASE_MERCHANT_COMPONENT" = "true" ]; then
-              timeout 180 node github-native-sim/sdfxn-interactive-fork/run.cjs merchant-component
+              mode=merchant-component
+              if [ "$LEASE_HOLDER_ONLY" = "true" ]; then mode=holder-component; fi
+              timeout 180 node github-native-sim/sdfxn-interactive-fork/run.cjs "$mode"
             else
               node github-native-sim/sdfxn-interactive-fork/run.cjs lease-gas
             fi
@@ -117,7 +120,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: sdfxn-merchant-component-${{ github.run_id }}
-          path: ${{ runner.temp }}/sdfxn-merchant-component.json
+          path: |
+            ${{ runner.temp }}/sdfxn-merchant-component.json
+            ${{ runner.temp }}/sdfxn-holder-component.json
           if-no-files-found: error
       - name: Open restricted wallet RPC tunnel
         if: env.LEASE_GAS != 'true' && env.LEASE_MERCHANT_COMPILE != 'true' && env.LEASE_MERCHANT_COMPONENT != 'true'
