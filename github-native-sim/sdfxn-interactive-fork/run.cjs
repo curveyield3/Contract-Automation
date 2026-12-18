@@ -239,7 +239,7 @@ async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
     currentShared:await gauge.sharedBalanceOf(A.locker),userWorking:await gauge.workingBalanceOf(who),
     nativeAllowed:await gauge.isStakerAllowed(A.locker,who),nativeOwner:await gauge.getStakerVoteOwner(who),
     reserved:await acct.reserved(m.gauge),active:await acct.leaseOf(m.gauge,who),
-    receipt:(await escrow.bookkeeping(id)).toArray(),module:await safe.isModuleEnabled(holderAddress),
+    receipt:(await escrow.bookkeeping(id)).toArray(),receipt2:(await escrow.bookkeeping(2n)).toArray(),receipt3:(await escrow.bookkeeping(3n)).toArray(),module:await safe.isModuleEnabled(holderAddress),
     userLPAllowance:await pair.allowance(who,merchantAddress),userFXNAllowance:await fxn.allowance(who,merchantAddress)
   });
   const step=async(label,submit,check)=>{
@@ -369,6 +369,60 @@ async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
     eq(closed.post.receiverFXN-closed.pre.receiverFXN,rent);
     eq(closed.post.userFXN-closed.pre.userFXN,closed.pre.heldFXN-rent);
     closed.expected.independentRent=rent;closed.expected.independentRefund=closed.pre.heldFXN-rent;save();
+
+    const q2=await trader.quote(m.gauge,who,lpAllocation,2);
+    const creditTopUp=UNIT;
+    await step('approve the custody for next expiry fixture',()=>pair.approve(merchantAddress,q2.collateral));
+    await step('approve next opening and future credit',()=>fxn.approve(merchantAddress,q2.initialRent+creditTopUp));
+    await step('open lease to exercise renewal at expiry',()=>trader.openLease(m.gauge,who,lpAllocation,2,q2.initialRent,q2.collateral));
+    const oldId=await acct.leaseOf(m.gauge,who);
+    eq(oldId,2n);
+    await step('fund refundable FXN credit in the existing receipt',()=>trader.pay(oldId,creditTopUp));
+    const old=await acct.leaseTerms(oldId);
+    await reject('renewal before expiry preserves receipt and all funds',()=>trader.renewLease.staticCall(oldId,lpAllocation,2,UNIT,q2.collateral,true));
+    for(let nextEpoch=epoch+1n;nextEpoch<=old.end/W;nextEpoch++){
+      await rpc('evm_setNextBlockTimestamp',[Number(nextEpoch*W)]);
+      await rpc('evm_mine');
+      await step('seed isolated rate for renewal epoch '+nextEpoch,()=>acct.connect(rateSigner).recordRates(nextEpoch,[m.gauge],[rate]));
+    }
+    const fixtureSnapshot=await rpc('evm_snapshot');
+    for(const finalized of [false,true]){
+      let discardedReceipt = null;
+      if(finalized){
+        await step('nonowner finalizes expired lease, leaving eligible assets claimable',()=>merchant.closeLease(oldId));
+        eq(await acct.renewalBeneficiary(oldId),who);
+        discardedReceipt=(await escrow.bookkeeping(oldId)).toArray();
+      }
+      const preRenew=await balances(),oldReceipt=await escrow.bookkeeping(oldId);
+      // Identical allocation/collateral; the old fixture was intentionally overpaid to cover renewal.
+      eq(preRenew.userLPAllowance,0n);
+      await step('remove external FXN allowance to prove actual refund credit',()=>fxn.approve(merchantAddress,0n));
+      await reject('renewal by anyone other than the recorded payer is rejected',()=>merchant.renewLease.staticCall(oldId,lpAllocation,2,UNIT,q2.collateral,true));
+      await reject('unacceptable new rent rolls back the entire renewal',()=>trader.renewLease.staticCall(oldId,lpAllocation,2,0,q2.collateral,true));
+      const opened=await step(finalized?'renew finalized lease with its actual refund':'renew expired open lease with its actual refund',
+        ()=>trader.renewLease(oldId,lpAllocation,2,UNIT,q2.collateral,true),(a,b)=>{
+          eq(b.userLP,a.userLP);eq(b.escrowShares,a.escrowShares);eq(b.userFXNAllowance,0n);
+          eq(b.merchantFXN,0n);eq(b.merchantLP,0n);eq(b.active,3n);eq(b.reserved,lpAllocation);
+          eq(b.userFXN-a.userFXN + b.receiverFXN-a.receiverFXN + b.heldFXN,a.heldFXN);
+          return {principalReused:q2.collateral,noNewTransferAllowance:true,convertedOldPaidFXN:a.heldFXN};
+        });
+      eq((await escrow.bookkeeping(oldId)).depositor,Z);
+      eq(await acct.renewalBeneficiary(oldId),Z);
+      const newReceipt=await escrow.bookkeeping(3n);
+      eq(newReceipt.depositor,who);eq(newReceipt.depositedLP,q2.collateral);
+      assert(newReceipt.paidFXN>0n&&newReceipt.paidFXN<oldReceipt.paidFXN);
+      const newTerms=await acct.leaseTerms(3n);eq(newTerms.beneficiary,who);eq(newTerms.gauge,m.gauge);
+      const evidence=report.custody.actions.at(-1);
+      evidence.expected.newPaidFXN=newReceipt.paidFXN;evidence.expected.oldReceiptDeleted=true;
+      evidence.extra={oldReceipt:oldReceipt.toArray(),discardedReceipt,newReceipt:newReceipt.toArray(),renewHash:opened.hash};save();
+      await step('full collateral and remaining FXN exit after renewal',()=>trader.closeLease(3n),(a,b)=>{
+        eq(b.userLP-a.userLP,q2.collateral);eq(b.reserved,0n);eq(b.active,0n);eq(b.heldFXN,0n);eq(b.escrowShares,0n);
+        eq(b.nativeOwner,Z);eq(b.nativeAllowed,false);eq(b.userFXN-a.userFXN+b.receiverFXN-a.receiverFXN,a.heldFXN);
+        return {returnedPrincipal:q2.collateral,conservedFXN:a.heldFXN};
+      });
+      eq((await escrow.bookkeeping(3n)).depositor,Z);
+      if(!finalized){assert(await rpc('evm_revert',[fixtureSnapshot]));report.custody.actions.push({label:'branch from same tested expiry snapshot to keeper-finalized case',status:'PASS'});save();}
+    }
     await step('disable fork-only paired holder module',()=>safe.disableModule('0x0000000000000000000000000000000000000001',holderAddress),(a,b)=>{eq(b.module,false);return {module:false};});
     report.custody.passed=true;save();
   } finally {
@@ -463,8 +517,8 @@ const leaseProbeSource='// SPDX-License-Identifier: UNLICENSED\n'+
 ' function close(uint256 id) external {require(escrow.depositor(id)==msg.sender);delete fees[id];escrow.clear(id);}\n'+
 '}\n';
 // Blueprint v3 increment; source identity is immutable for this receipt.
-const MERCHANT_COMPILE_REF='d0d33dbff53fde9138d12b58e116c0947c29f401';
-const MERCHANT_COMPILE_HASHES={"FXNBoostAccountant":"957db585b749e00e3f9f704469ed7dcc023560262e32950d75d33935495ec596","FXNBoostEscrow":"a5ea7a180c62748730d328d8cb5502a02974709831c4d9c03fcd8dcc53a299f8","FXNBoostShareMerchant":"42bd13666b7fb9d58054a38082fe2fc9f115569a8143fbfc0a99bde665da56a6","FXNBoostHolderAdapter":"d580d1d915b287db09e75c36f32a27cd3f0c85169b0cfc114145ef1cce042df0"};
+const MERCHANT_COMPILE_REF='92676a683633019ab867f55a68f5165c9c759633';
+const MERCHANT_COMPILE_HASHES={"FXNBoostAccountant":"548f7f5f3b1480de0a343d87d8fdb127b7b481457701857fdb5ab6d795003696","FXNBoostEscrow":"a5ea7a180c62748730d328d8cb5502a02974709831c4d9c03fcd8dcc53a299f8","FXNBoostShareMerchant":"63323e39641b72d851c54de34c2b34123d7b88c336ccc58f316dd224a6dbcaf6","FXNBoostHolderAdapter":"d580d1d915b287db09e75c36f32a27cd3f0c85169b0cfc114145ef1cce042df0"};
 
 // Component fixtures only. No custody, commercial parameters, native writes or executable security reproductions.
 const sampleFixtureSource=`// SPDX-License-Identifier: UNLICENSED
