@@ -5,5 +5,5 @@
   "dependenciesBlob": "874d820109100b382bb5da926c77f1353f3992b8",
   "baseline": "v10",
   "candidate": "v11",
-  "purpose": "Same-block isolated Ethereum Anvil direct settlement and deployment comparison; no public-chain writes"
+  "purpose": "RED: prove v11 allows accrued SDT to follow transferred receipt before editing implementation."
 }
