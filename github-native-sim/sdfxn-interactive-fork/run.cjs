@@ -846,8 +846,9 @@ const leaseProbeSource='// SPDX-License-Identifier: UNLICENSED\n'+
 ' function close(uint256 id) external {require(escrow.depositor(id)==msg.sender);delete fees[id];escrow.clear(id);}\n'+
 '}\n';
 // Blueprint v3 increment; source identity is immutable for this receipt.
-const MERCHANT_COMPILE_REF='e8c14399704600d27c73e9d5fb337f021c3b1b28';
-const MERCHANT_COMPILE_HASHES={"FXNBoostAccountant":"548f7f5f3b1480de0a343d87d8fdb127b7b481457701857fdb5ab6d795003696","FXNBoostEscrow":"a5ea7a180c62748730d328d8cb5502a02974709831c4d9c03fcd8dcc53a299f8","FXNBoostShareMerchant":"4071adabe5a60d9186108efa1ed009ed8a15bb0d71e7447a295880162ae7a4e3","FXNBoostHolderAdapter":"d580d1d915b287db09e75c36f32a27cd3f0c85169b0cfc114145ef1cce042df0","FXNBoostFeeSplitter":"e5c74c41d636f9d01082a1afd4f16678b4ac32366c8b0fd7baddcbe0ae9e2938","FXNReserveAllocator":"4e0f97d08fbd3a1bb576d05efc6267f7ff14d4ea6a30dc31918523710bce4759","FXNOnlyBoostAllocatorBase":"799d0bf65432c0511b5d863291508a1b04739240040472b4debbc87c1622fe72"};
+const RAW_LP=process.env.LEASE_RAW_LP==='true';
+const MERCHANT_COMPILE_REF=RAW_LP?'f2c65b0ce1f407b18f8256dd5efd95559c3ce980':'e8c14399704600d27c73e9d5fb337f021c3b1b28';
+const MERCHANT_COMPILE_HASHES=RAW_LP?{...{"FXNBoostAccountant":"548f7f5f3b1480de0a343d87d8fdb127b7b481457701857fdb5ab6d795003696","FXNBoostEscrow":"a5ea7a180c62748730d328d8cb5502a02974709831c4d9c03fcd8dcc53a299f8","FXNBoostShareMerchant":"4071adabe5a60d9186108efa1ed009ed8a15bb0d71e7447a295880162ae7a4e3","FXNBoostHolderAdapter":"d580d1d915b287db09e75c36f32a27cd3f0c85169b0cfc114145ef1cce042df0","FXNBoostFeeSplitter":"e5c74c41d636f9d01082a1afd4f16678b4ac32366c8b0fd7baddcbe0ae9e2938","FXNReserveAllocator":"4e0f97d08fbd3a1bb576d05efc6267f7ff14d4ea6a30dc31918523710bce4759","FXNOnlyBoostAllocatorBase":"799d0bf65432c0511b5d863291508a1b04739240040472b4debbc87c1622fe72"},...{"FXNBoostAccountant":"f110852063ebe0447b2074a9d5ad941d1a04b40ca934003e855583cb65e24e07","FXNBoostEscrow":"ffcc2ec8c0981d173c34ea9b62c3ad530336b8eff82659fb468378ffff8a6a6c","FXNBoostShareMerchant":"bbf37ff218bd2137655fe3d07ab01157d83676a95bc9655ecc44f055c959b8b8"}}:{"FXNBoostAccountant":"548f7f5f3b1480de0a343d87d8fdb127b7b481457701857fdb5ab6d795003696","FXNBoostEscrow":"a5ea7a180c62748730d328d8cb5502a02974709831c4d9c03fcd8dcc53a299f8","FXNBoostShareMerchant":"4071adabe5a60d9186108efa1ed009ed8a15bb0d71e7447a295880162ae7a4e3","FXNBoostHolderAdapter":"d580d1d915b287db09e75c36f32a27cd3f0c85169b0cfc114145ef1cce042df0","FXNBoostFeeSplitter":"e5c74c41d636f9d01082a1afd4f16678b4ac32366c8b0fd7baddcbe0ae9e2938","FXNReserveAllocator":"4e0f97d08fbd3a1bb576d05efc6267f7ff14d4ea6a30dc31918523710bce4759","FXNOnlyBoostAllocatorBase":"799d0bf65432c0511b5d863291508a1b04739240040472b4debbc87c1622fe72"};
 
 // Component fixtures only. No custody, commercial parameters, native writes or executable security reproductions.
 const sampleFixtureSource=`// SPDX-License-Identifier: UNLICENSED
@@ -1306,7 +1307,7 @@ async function splitterComponent() {
   eq(report.blockHash,process.env.FORK_HASH);
   eq(report.blockHash,'0x115e0ab0a794b518f815dba91b4a11c82c9bd3408c187cbb8e93900ac6571ba6');
   const actor=await P.getSigner(0), caller=await P.getSigner(1), callerAddress=await caller.getAddress();
-  const cy='0x47623c62f281807d615eeb4a2cee9d97f9d3c49', sd=A.safe, donor='0xabc6a4e345801cb5f57629e79cd5eb2e9e514e98';
+  const cy='0x47623c62f281807d615eeb4a2ceee9d97f9d3c49', sd=A.safe, donor='0xabc6a4e345801cb5f57629e79cd5eb2e9e514e98';
   const wethAddress='0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', assetABI=[...ERC,'function allowance(address,address) view returns(uint256)'];
   const fxn=new E.Contract(A.fxn,assetABI,P), weth=new E.Contract(wethAddress,[...assetABI,'function deposit() payable'],caller);
   for(const addr of [cy,sd,A.fxn,wethAddress]) assert.notEqual(await P.getCode(addr),'0x','expected real Ethereum contract '+addr);
