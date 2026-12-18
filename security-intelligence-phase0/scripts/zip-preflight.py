@@ -68,25 +68,34 @@ def source_request(filename):
     return req["requestId"], {k: s[k] for k in ("repository", "commit", "archivePath", "archiveSha256")}
 
 def fetch(s, dest):
-    def gh(endpoint, jq, output=None):
+    def gh(endpoint, jq, token, output=None):
+        env = {**os.environ, "GH_TOKEN": token}
         return subprocess.run(["gh", "api", endpoint, "--jq", jq], stdout=output or subprocess.PIPE,
-                              stderr=subprocess.PIPE, timeout=20, check=True)
-    try:
-        blob = gh(f"repos/{s['repository']}/contents/{quote(s['archivePath'], safe='/')}?ref={s['commit']}", ".sha").stdout.decode().strip()
-        need(re.fullmatch(r"[a-f0-9]{40}", blob), "SOURCE_ACCESS", "The pinned path is not a readable Git blob.")
-        with dest.with_suffix(".b64").open("wb") as f:
-            gh(f"repos/{s['repository']}/git/blobs/{blob}", ".content", f)
-        with dest.open("wb") as f:
-            subprocess.run(["base64", "--decode", dest.with_suffix(".b64")], stdout=f, stderr=subprocess.PIPE,
-                           timeout=15, check=True)
-        dest.with_suffix(".b64").unlink()
-        return blob
-    except (subprocess.SubprocessError, OSError) as exc:
-        raw = getattr(exc, "stderr", b"") or b""
-        raw = raw.decode(errors="replace") if isinstance(raw, bytes) else raw
-        http = re.search(r"\bHTTP \d{3}\b", raw)
-        info = http.group() if http else type(exc).__name__
-        raise CheckError("SOURCE_ACCESS", f"Could not retrieve pinned ZIP ({info}).") from exc
+                              stderr=subprocess.PIPE, timeout=20, check=True, env=env)
+    tokens = [("runner", os.getenv("GH_TOKEN"))]
+    if s["repository"].casefold() == "curveyield3/audit-controller":
+        tokens.append(("controller read fallback", os.getenv("AUDIT_CONTROLLER_READ_TOKEN")))
+    attempts = []
+    for label, token in tokens:
+        if not token:
+            continue
+        try:
+            blob = gh(f"repos/{s['repository']}/contents/{quote(s['archivePath'], safe='/')}?ref={s['commit']}", ".sha", token).stdout.decode().strip()
+            need(re.fullmatch(r"[a-f0-9]{40}", blob), "SOURCE_ACCESS", "The pinned path is not a readable Git blob.")
+            with dest.with_suffix(".b64").open("wb") as f:
+                gh(f"repos/{s['repository']}/git/blobs/{blob}", ".content", token, f)
+            with dest.open("wb") as f:
+                subprocess.run(["base64", "--decode", dest.with_suffix(".b64")], stdout=f, stderr=subprocess.PIPE,
+                               timeout=15, check=True)
+            dest.with_suffix(".b64").unlink()
+            attempts.append({"lane": label, "status": "ok"})
+            return blob, attempts
+        except (CheckError, subprocess.SubprocessError, OSError) as exc:
+            raw = getattr(exc, "stderr", b"") or b""
+            raw = raw.decode(errors="replace") if isinstance(raw, bytes) else raw
+            http = re.search(r"\bHTTP \d{3}\b", raw)
+            attempts.append({"lane": label, "status": http.group() if http else type(exc).__name__})
+    raise CheckError("SOURCE_ACCESS", "Cannot read the pinned ZIP. Credential attempts: " + json.dumps(attempts))
 
 def select_root(files):
     candidates = set()
@@ -224,7 +233,7 @@ def main():
             report["requestId"], report["source"] = source_request(args.request)
             report["stage"] = "fetch"
             archive = args.out.parent/"source.zip"
-            report["gitBlob"] = fetch(report["source"], archive)
+            report["gitBlob"], report["sourceReadAttempts"] = fetch(report["source"], archive)
         else:
             archive = args.archive
         report["stage"] = "checksum"
