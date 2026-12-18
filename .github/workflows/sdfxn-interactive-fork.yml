@@ -19,6 +19,7 @@ jobs:
     env:
       LEASE_MERCHANT_COMPILE: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-merchant-compile]') }}
       LEASE_MERCHANT_COMPONENT: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-merchant-component]') }}
+      LEASE_RAW_LP: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-raw-lp]') }}
       LEASE_SPLITTER_ONLY: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-splitter-only]') }}
       LEASE_HOLDER_ONLY: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-holder-only]') }}
       LEASE_FUNDED_CUSTODY: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-funded-custody]') }}
