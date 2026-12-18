@@ -1,0 +1,70 @@
+name: CurveYield Security phase 0 Pre Flight
+on:
+  # Submit the same pinned Phase 0 request schema to the separate preflight request path below.
+  push:
+    branches: [machine-intelligence-audit-controller-v1]
+    paths: ['security-intelligence-phase0/requests/preflight-request.json']
+permissions:
+  contents: read
+concurrency:
+  group: curve-security-zip-preflight
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Initialize durable evidence
+        run: mkdir -p "$RUNNER_TEMP/curve-zip-preflight/report"
+      - name: Checkout trusted preflight only
+        id: checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            security-intelligence-phase0/scripts
+            security-intelligence-phase0/requests
+      - name: Check the pinned ZIP without executing its contents
+        id: zip
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout --kill-after=5s 145s python3 -I security-intelligence-phase0/scripts/zip-preflight.py \
+            --request security-intelligence-phase0/requests/preflight-request.json \
+            --out "$RUNNER_TEMP/curve-zip-preflight/report"
+      - name: Publish a durable status and corrective action
+        if: always()
+        env:
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          ZIP_OUTCOME: ${{ steps.zip.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/curve-zip-preflight/report"
+          mkdir -p "$report"
+          if [[ ! -s "$report/summary.md" ]]; then
+            python3 - "$report" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          step = "trusted checkout" if os.environ["CHECKOUT_OUTCOME"] != "success" else "ZIP preflight"
+          reason = f"{step} stopped before it could write a result. Check the step log for timeout, cancellation, or runner failure."
+          result = {"status":"failed", "stage":step, "errorCode":"RUNNER_INCOMPLETE",
+                    "reason":reason, "runId":os.environ["GITHUB_RUN_ID"], "workflowCommit":os.environ["GITHUB_SHA"],
+                    "checkoutOutcome":os.environ["CHECKOUT_OUTCOME"], "checkerOutcome":os.environ["ZIP_OUTCOME"]}
+          (path/"report.json").write_text(json.dumps(result, indent=2)+"\n")
+          (path/"summary.md").write_text("# CurveYield Security phase 0 Pre Flight: FAILED\n\n"+reason+"\n")
+          PY
+          fi
+          cat "$report/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain the report, not the source ZIP
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: curve-phase0-preflight-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/curve-zip-preflight/report/
+          if-no-files-found: error
+          retention-days: 90
