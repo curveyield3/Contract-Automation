@@ -317,6 +317,48 @@ async function sampledAccounting(){
  await ds('D03 above cumulative threshold',st+2n,2n,0n);
  eq(await sr.taxed(),90n);eq((await state(ap)).excess,1n);
  eq((await ap.assetDisposition(1n)).taxedLP,90n);
+
+ // Independent rent threshold, with no gauge excess or prior deductions.
+ const rg=await deploy('SampleGauge',wallet), rr=await deploy('SampleReceipt',wallet);
+ const rp=await deploy('FXNBoostAccountant',wallet,[owner,owner,A.locker,await rr.getAddress()]);
+ const ra=await rg.getAddress();
+ await apply('rent configure component',rp.configurePool(ra,[ra,2,0]));
+ await apply('rent receipt principal',rr.set(owner,100n,0,0));
+ const re=BigInt((await P.getBlock('latest')).timestamp)/W+1n;
+ await time(re*W+100n);
+ await apply('rent opening rate',rp.recordRates(re,[ra],[285n*U/100n]));
+ await apply('rent opening',rp.open(owner,[ra,owner,2,100,5000,5000,100n,0n,1000n,1000n,U,0n,100n]));
+ const rs=(await rp.leaseTerms(1n)).start;
+ const checkRent=async(label,at,reason,wantRent)=>{
+   await time(at);
+   const x=await apply(label,rp.check(1));
+   const ev=x.logs.map(l=>{try{return rp.interface.parseLog(l);}catch{return null;}}).find(l=>l?.name==='Observed');
+   assert(ev);eq(ev.args.liquidationReason,reason);
+   const st=await state(rp);
+   eq(st.rent,wantRent);eq(st.excess,0n);eq(await rr.taxed(),0n);
+   results.push({label,at,reason,state:st});
+ };
+ await checkRent('rent at 85 percent is not forced',rs+1n,0n,85n);
+ // Increase paid credit so the next accrual leaves precisely 86 raw FXN overdue.
+ await apply('rent paid credit fixture',rr.set(owner,100n,0,170));
+ await checkRent('rent at 85 percent plus one is forced',rs+3n,1n,256n);
+
+ // Ordinary ring maintenance: an unreconciled observation keeps the old rate live
+ // even after rent catches up, then completing both cursors permits archival turnover.
+ await time((re+16n)*W+100n);
+ await rpc('evm_mine');
+ for(let i=1n;i<16n;i++)await apply('sequential historical rate '+i,rp.recordRates(re+i,[ra],[285n*U/100n]));
+ await apply('ring rent reconciliation only',rp.reconcile([1]));
+ const rb=await state(rp), rend=(await rp.leaseTerms(1n)).end;
+ eq(rb.through,rend);eq(rb.observedAt,rs+3n);
+ await assert.rejects(rp.recordRates.staticCall(re+16n,[ra],[R]),e=>e.revert?.name==='RateInUse');
+ eq(await rp.rewardRate(ra,re),285n*U/100n);
+ await apply('ring sample catches up through expiry',rp.check(1));
+ eq((await state(rp)).observedAt,rend);
+ await apply('ring recycles after both cursors reach expiry',rp.recordRates(re+16n,[ra],[R]));
+ eq(await rp.rewardRate(ra,re+16n),R);
+ await assert.rejects(rp.rewardRate(ra,re),e=>e.revert?.name==='MissingRate');
+ results.push({label:'rate ring preserves oldest dependency, then retires it',state:await state(rp),firstEpoch:re,newEpoch:re+16n});
  const report={scope:'D02/D03 component assertions only: exact Accountant; synthetic gauge/ve/valuation/receipt/rate boundaries on authenticated Ethereum Anvil fork. No token assets, upstream permissions, full lifecycle or real holder validation.',candidate:MERCHANT_COMPILE_REF,pin,hash,receipts,results};
  fs.writeFileSync(process.env.RUNNER_TEMP+'/sdfxn-merchant-component.json',json(report));
  record('MERCHANT_D03_RESULT',{pin,hash,checks:results.length,receipts:receipts.length});
