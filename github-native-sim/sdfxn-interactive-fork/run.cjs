@@ -193,7 +193,10 @@ const leaseProbeSource='// SPDX-License-Identifier: UNLICENSED\n'+
 ' function check(uint256 id,uint8 mode) external {uint256 paid;address owner;if(mode==2)(owner,paid)=escrow.bookkeeping(id);else{if(mode==1)paid=escrow.paid(id);owner=escrow.depositor(id);}require(owner==msg.sender);emit Checked(id,paid+fees[id]);}\n'+
 ' function close(uint256 id) external {require(escrow.depositor(id)==msg.sender);delete fees[id];escrow.clear(id);}\n'+
 '}\n';
-async function compileLease(){
+// Blueprint v3 increment; source identity is immutable for this receipt.
+const MERCHANT_COMPILE_REF='5fd7b8b6a9eb0e7041c7ff3ac10cf442afbe89a5';
+const MERCHANT_COMPILE_HASHES={...LEASE_HASHES,FXNBoostAccountant:'3dcc47e111781a291d2d533f04acc8c83d6e92022989927d03dca3c93dedbc33'};
+async function compileLease(merchant=false){
  const solc=require(process.env.RUNNER_TEMP+'/sdfxn-deps/node_modules/solc');
  const sha256=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
  const raw=fs.readFileSync(process.env.RUNNER_TEMP+'/sdfxn-input.json');
@@ -213,18 +216,33 @@ async function compileLease(){
   const result=JSON.parse(solc.compile(JSON.stringify(input)));
   const errors=(result.errors||[]).filter(x=>x.severity==='error').map(x=>x.formattedMessage);
   if(errors.length){record('lease compiler errors',{ref,errors});return {ref,errors}}
-  const sizes={};
+  const sizes={}, abiHashes={}, runtimeHashes={};
   for(const name of Object.keys(hashes)){
    const a=result.contracts[leaseSourcePrefix+name+'.sol'][name];
    sizes[name]={creation:a.evm.bytecode.object.length/2,runtime:a.evm.deployedBytecode.object.length/2,abstract:a.evm.bytecode.object.length===0};
+   abiHashes[name]=sha256(Buffer.from(JSON.stringify(a.abi)));
+   runtimeHashes[name]=sha256(Buffer.from(a.evm.deployedBytecode.object,'hex'));
   }
   const types=result.contracts[leaseSourcePrefix+'FXNBoostAccountant.sol'].FXNBoostAccountant.storageLayout.types;
   const terms=Object.values(types).find(x=>x.label==='struct FXNBoostAccountant.Terms');
   const fields=terms?.members?.filter(x=>x.label==='customer'||x.label==='fee');
-  const report={ref,hashes,sizes,ownerFeeLayout:fields,errors};
+  const report={ref,hashes,sizes,abiHashes,runtimeHashes,ownerFeeLayout:fields,errors};
   record('lease compile',{...report,compiler:solc.version()});
   if(probe)fs.writeFileSync(process.env.BUILD_OUTPUT,JSON.stringify(result));
   return report;
+ }
+ if(merchant){
+  let candidate;
+  const dst=process.env.RUNNER_TEMP+'/sdfxn-merchant-compile.json';
+  try {
+   candidate=await compile(MERCHANT_COMPILE_REF,MERCHANT_COMPILE_HASHES,false);
+   fs.writeFileSync(dst,json({scope:'compile-only merchant development increment; no fork deployment or functional qualification',compiler:solc.version(),evmVersion:'cancun',optimizerRuns:200,viaIR:false,candidate}));
+   assert(candidate.errors.length===0,'Candidate compilation failed');
+  } catch (e) {
+   if(!candidate) fs.writeFileSync(dst,json({scope:'compile-only',ref:MERCHANT_COMPILE_REF,hashes:MERCHANT_COMPILE_HASHES,error:safeErr(e)}));
+   throw e;
+  }
+  return;
  }
  const candidate=await compile(LEASE_REF,LEASE_HASHES,true);
  assert(candidate.errors.length===0,'Candidate compilation failed');
@@ -373,4 +391,4 @@ async function leaseGas(){
  fs.writeFileSync(process.env.RUNNER_TEMP+'/sdfxn-lease-gas.json',json(report));record('LEASE_GAS_RESULT',report);
 }
 
-(process.argv[2]==='setup'?setup():process.argv[2]==='serve'?gateway():process.argv[2]==='compile-lease'?compileLease():process.argv[2]==='lease-gas'?leaseGas():Promise.reject(Error('Unknown mode'))).catch(e=>{console.error(safeErr(e));process.exitCode=1});
+(process.argv[2]==='setup'?setup():process.argv[2]==='serve'?gateway():process.argv[2]==='compile-lease'?compileLease():process.argv[2]==='compile-merchant'?compileLease(true):process.argv[2]==='lease-gas'?leaseGas():Promise.reject(Error('Unknown mode'))).catch(e=>{console.error(safeErr(e));process.exitCode=1});
