@@ -241,6 +241,7 @@ async function fundedVaultCycle(m,failures,custody=false){
     record('REDEEM_FAILED',report.redeemFailure);save();throw error;
   }
   if(custody)await nonPeggedPriceProbe(user,report,save);
+  if(custody)await captureNativeEpochInputs(report,save);
   report.passed=true;save();record('FUNDED_VAULT_RESULT',{actions:report.actions.length,pin:report.pin,lp:depositAmount,shares});
  }catch(e){report.error=safeErr(e);save();throw e;}
 }
@@ -277,6 +278,59 @@ async function estimateProbe(label, state, send, gas, report, save){
   }
 }
 
+
+
+async function captureNativeEpochInputs(report,save) {
+  await verifyFork();
+  const W=604800, pin=Number(process.env.FORK_BLOCK);
+  const canonical=await P.getBlock(pin);
+  eq(canonical.hash,process.env.FORK_HASH);
+  const epoch=Math.floor(canonical.timestamp/W),time=epoch*W;
+  // Lower-bound search over real canonical headers. Use a finite prior-block envelope and assert it brackets the cutoff.
+  let lo=Math.max(1,pin-150000),hi=pin;
+  const earlier=await P.getBlock(lo);
+  assert(earlier&&earlier.timestamp<time&&canonical.timestamp>=time,'epoch opening is not bracketed by archive headers');
+  while(hi-lo>1) {
+    const mid=Math.floor((hi+lo)/2),b=await P.getBlock(mid);
+    assert(b&&b.number===mid,'missing archive header during epoch search');
+    if(b.timestamp<time)lo=mid;else hi=mid;
+  }
+  const before=await P.getBlock(lo),block=await P.getBlock(hi);
+  eq(block.parentHash,before.hash);assert(before.timestamp<time&&block.timestamp>=time);
+  const historical=E.toQuantity(hi), pinHeader=await rpc('eth_getBlockByNumber',[historical,false]);
+  eq(pinHeader.hash,block.hash);eq(pinHeader.parentHash,before.hash);
+  const evidence={scope:'Canonical archive inputs for FXN rate-program design only. No authenticated state proof or production rate write.',
+    epoch,epochStart:time,opening:{number:hi,hash:block.hash,timestamp:block.timestamp,stateRoot:pinHeader.stateRoot},
+    previous:{number:lo,hash:before.hash,timestamp:before.timestamp},anchor:{number:pin,hash:canonical.hash},gauges:[]};
+  report.nativeEpoch=evidence;save();
+  const token=new E.Contract(A.fxn,['function rate() view returns(uint256)','function start_epoch_time() view returns(uint256)'],P);
+  const controller=new E.Contract(A.controller,['function gauge_relative_weight(address,uint256) view returns(uint256)',
+    'function time_weight(address) view returns(uint256)'],P);
+  const overrides={blockTag:hi}, rawRate=await token.rate(overrides), tokenStart=await token.start_epoch_time(overrides);
+  evidence.inflation={address:A.fxn,rawRate,tokenStart};
+  for(const name of ['fxn-sdfxn','eth-fxn']){
+    const address=pairs[name][0];
+    const gauge=new E.Contract(address,[...GAUGE,'function workingSupply() view returns(uint256)',
+       'function inflationParams() view returns(uint192 rate,uint64 futureEpochTime)'],P);
+    eq(await gauge.governanceToken(overrides),A.fxn);
+    eq(await gauge.controller(overrides),A.controller);
+    const weight=await controller.gauge_relative_weight(address,time,overrides);
+    const workingSupply=await gauge.workingSupply(overrides), totalSupply=await gauge.totalSupply(overrides);
+    const cached=await gauge.inflationParams(overrides);
+    const timeWeight=await controller.time_weight(address,overrides);
+    assert(weight<=10n**18n);assert(workingSupply<=totalSupply);
+    const preliminary=workingSupply>0n ? rawRate*weight/workingSupply : null;
+    if(preliminary!==null) assert(preliminary<2n**96n);
+    const row={name,address,weight,workingSupply,totalSupply,cachedRate:cached.rate,
+      cachedFutureEpochTime:cached.futureEpochTime,timeWeight,rawRate,preliminary,
+      sourceNeedsReconciliation:cached.rate!==rawRate||cached.futureEpochTime<=BigInt(block.timestamp)||timeWeight<BigInt(time)};
+    evidence.gauges.push(row);save();
+    record('NATIVE_EPOCH_INPUTS',{name,epoch,openingBlock:hi,weight,workingSupply,preliminary,
+      cachedRateMatches:cached.rate===rawRate,reviewRequired:row.sourceNeedsReconciliation});
+  }
+  eq(await P.getBlock(hi).then(x=>x.hash),block.hash);
+  evidence.observed=true;save();
+}
 
 async function nonPeggedPriceProbe(user,report,save) {
   // Independent preparatory quote path, not a swap inside Merchant or RewardVault.
