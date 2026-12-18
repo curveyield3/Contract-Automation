@@ -82,7 +82,7 @@ async function setup(funded=false,custody=false){
    manifest.pools[id]={gauge:g,asset:t,vault:v,sidecar:side,rewardReceiver:r,pid:match?.pid??null};record('registered',{id,...manifest.pools[id]});
   }catch(e){assert(await rpc('evm_revert',[snap]));failures.push({id,error:safeErr(e)});record('unavailable',{id,error:safeErr(e)})}
  }
- if(funded)return fundedVaultCycle({...manifest.pools['fxn-sdfxn'],controller:pcA},failures,custody);
+ if(funded)return fundedVaultCycle({...manifest.pools['fxn-sdfxn'],controller:pcA,sidecarFactory:sfA},failures,custody);
  // Synthetic balances only on this fork. Discover the precise balance storage key,
  // prove it changes only the requested balance, and restore unsuccessful probes.
  async function fund(token,amount){
@@ -352,6 +352,12 @@ async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
   try{
     assert(lp>3n*UNIT);
     eq(await gauge.balanceOf(who),0n);eq(await gauge.getStakerVoteOwner(who),Z);
+    const allocation=await deploy('FXNReserveAllocator',owner,[A.locker,A.safe,m.controller,m.sidecarFactory,A.ve,A.convexVoter,ID,A.controller,merchantAddress]);
+    const allocatorAddress=await allocation.getAddress();
+    eq(await allocation.MERCHANT(),merchantAddress);
+    await step('route the registered actual vault through the reservation-aware allocator',()=>controller.setAllocator(ID,allocatorAddress));
+    eq(await controller.allocator(ID),allocatorAddress);
+    report.custody.allocator=allocatorAddress;save();
     const configure=merchant.interface.getFunction('configurePool').selector;
     await step('authorize exact merchant pool configuration selector',()=>controller.setPermission(merchantAddress,ownerAddress,configure,true));
     assert(await controller.allowed(merchantAddress,ownerAddress,configure));
@@ -554,6 +560,43 @@ async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
         eq(b.vaultSupply,a.vaultSupply);return {stakeDaoShares:stake,curveYieldShares:a.receiverShares-stake};
       });
     }finally{await rpc('anvil_stopImpersonatingAccount',[cySafe]);}
+    for(const selectorName of ['setLockerOnly','setGaugeWeights','clearGaugeWeights']){
+      const selector=allocation.interface.getFunction(selectorName).selector;
+      await step('authorize allocator selector '+selectorName,()=>controller.setPermission(allocatorAddress,ownerAddress,selector,true));
+    }
+    const capSelector=merchant.interface.getFunction('setPoolCap').selector;
+    await step('authorize existing per-pool hard cap selector',()=>controller.setPermission(merchantAddress,ownerAddress,capSelector,true));
+    await step('set zero new locker capacity for the registered pool',()=>merchant.setPoolCap(m.gauge,1));
+    eq(await merchant.allocatorLockerLimit(m.gauge),0n);
+    const route=async(mode,query,expected)=>{
+      const pre=await balances(),result=await query();
+      eq(result.targets.at(-1),A.locker);eq(result.amounts.at(-1),expected);
+      eq(result.amounts.reduce((x,y)=>x+y,0n),UNIT);
+      const post=await balances();eq(json(pre),json(post));
+      report.custody.actions.push({label:mode,pre,post,expected:{locker:expected,total:UNIT},actual:result.toArray(true),status:'PASS'});save();
+    };
+    await route('automatic mode protects paid locker capacity',()=>allocation.getDepositAllocation(m.asset,m.gauge,UNIT),0n);
+    await step('set actual manual locker weighting to 100%',()=>allocation.setGaugeWeights(m.gauge,UNIT));
+    await route('manual deposit cannot bypass locker limit',()=>allocation.getDepositAllocation(m.asset,m.gauge,UNIT),0n);
+    await route('manual rebalance cannot bypass locker limit',()=>allocation.getRebalancedAllocation(m.asset,m.gauge,UNIT),0n);
+    await step('enable locker-only override',()=>allocation.setLockerOnly(m.gauge,true));
+    await reject('locker-only deposit over cap is rejected, not redirected',()=>allocation.getDepositAllocation(m.asset,m.gauge,UNIT));
+    await reject('locker-only rebalance over cap is rejected',()=>allocation.getRebalancedAllocation(m.asset,m.gauge,UNIT));
+    await step('disable locker-only override',()=>allocation.setLockerOnly(m.gauge,false));
+    await step('clear manual locker weighting',()=>allocation.clearGaugeWeights(m.gauge));
+    const oldShares=await vault.balanceOf(who), existingAllowance=await pair.allowance(who,m.vault);
+    assert(existingAllowance>=UNIT);
+    await step('deposit actual LP into the registered vault with locker cap zero',()=>vault.deposit(UNIT,who),(x,y)=>{
+      eq(y.holderLP,x.holderLP);eq(x.userLP-y.userLP,UNIT);return {unchangedNativeLocker:x.holderLP};
+    });
+    eq(await vault.balanceOf(who),oldShares+UNIT);
+    const g=await vault.redeem.estimateGas(UNIT,who,who);
+    await step('full withdrawal still succeeds when locker cap is zero',()=>vault.redeem(UNIT,who,who,{gasLimit:g*2n}),(x,y)=>{
+      eq(y.userLP-x.userLP,UNIT);eq(y.holderLP,x.holderLP);return {principalReturned:UNIT};
+    });
+    eq(await vault.balanceOf(who),oldShares);
+    await step('restore existing test allowance after isolated full exit',()=>pair.approve(m.vault,existingAllowance));
+    await step('restore inherited pool cap in fixture',()=>merchant.setPoolCap(m.gauge,0));
     await step('disable fork-only paired holder module',()=>safe.disableModule('0x0000000000000000000000000000000000000001',holderAddress),(a,b)=>{eq(b.module,false);return {module:false};});
     report.custody.passed=true;save();
   } finally {
@@ -648,8 +691,8 @@ const leaseProbeSource='// SPDX-License-Identifier: UNLICENSED\n'+
 ' function close(uint256 id) external {require(escrow.depositor(id)==msg.sender);delete fees[id];escrow.clear(id);}\n'+
 '}\n';
 // Blueprint v3 increment; source identity is immutable for this receipt.
-const MERCHANT_COMPILE_REF='3ab6bb2fea20d5f87e60995cf67ea5c32bd2748e';
-const MERCHANT_COMPILE_HASHES={"FXNBoostAccountant":"548f7f5f3b1480de0a343d87d8fdb127b7b481457701857fdb5ab6d795003696","FXNBoostEscrow":"a5ea7a180c62748730d328d8cb5502a02974709831c4d9c03fcd8dcc53a299f8","FXNBoostShareMerchant":"783e8d4db5233714631e480d9bfdd3acb9f439e9f4edebc7b1a709a198ab63f4","FXNBoostHolderAdapter":"d580d1d915b287db09e75c36f32a27cd3f0c85169b0cfc114145ef1cce042df0","FXNBoostFeeSplitter":"e5c74c41d636f9d01082a1afd4f16678b4ac32366c8b0fd7baddcbe0ae9e2938"};
+const MERCHANT_COMPILE_REF='e8c14399704600d27c73e9d5fb337f021c3b1b28';
+const MERCHANT_COMPILE_HASHES={"FXNBoostAccountant":"548f7f5f3b1480de0a343d87d8fdb127b7b481457701857fdb5ab6d795003696","FXNBoostEscrow":"a5ea7a180c62748730d328d8cb5502a02974709831c4d9c03fcd8dcc53a299f8","FXNBoostShareMerchant":"4071adabe5a60d9186108efa1ed009ed8a15bb0d71e7447a295880162ae7a4e3","FXNBoostHolderAdapter":"d580d1d915b287db09e75c36f32a27cd3f0c85169b0cfc114145ef1cce042df0","FXNBoostFeeSplitter":"e5c74c41d636f9d01082a1afd4f16678b4ac32366c8b0fd7baddcbe0ae9e2938","FXNReserveAllocator":"4e0f97d08fbd3a1bb576d05efc6267f7ff14d4ea6a30dc31918523710bce4759","FXNOnlyBoostAllocatorBase":"799d0bf65432c0511b5d863291508a1b04739240040472b4debbc87c1622fe72"};
 
 // Component fixtures only. No custody, commercial parameters, native writes or executable security reproductions.
 const sampleFixtureSource=`// SPDX-License-Identifier: UNLICENSED
@@ -908,6 +951,10 @@ async function compileLease(merchant=false,sample=false){
    const res=await fetch('https://raw.githubusercontent.com/curveyield3/Smart-Contracts/'+ref+'/sdFXN/contracts/'+name+'.sol',{signal:AbortSignal.timeout(60000)});
    assert(res.ok,'Source download failed '+name+' '+res.status);
    const bytes=Buffer.from(await res.arrayBuffer());eq(sha256(bytes),hash);
+   if(name==='FXNOnlyBoostAllocatorBase'){
+    input.sources[leaseSourcePrefix+'OnlyBoostAllocator.sol']={content:bytes.toString('utf8')};
+    continue;
+   }
    const path=leaseSourcePrefix+name+'.sol';input.sources[path]={content:bytes.toString('utf8')};
    sel[path]={'*':['abi','evm.bytecode.object','evm.deployedBytecode.object','storageLayout']};
   }
@@ -919,6 +966,7 @@ async function compileLease(merchant=false,sample=false){
   if(errors.length){record('lease compiler errors',{ref,errors});return {ref,errors}}
   const sizes={}, abiHashes={}, runtimeHashes={};
   for(const name of Object.keys(hashes)){
+   if(name==='FXNOnlyBoostAllocatorBase')continue;
    const a=result.contracts[leaseSourcePrefix+name+'.sol'][name];
    sizes[name]={creation:a.evm.bytecode.object.length/2,runtime:a.evm.deployedBytecode.object.length/2,abstract:a.evm.bytecode.object.length===0};
    abiHashes[name]=sha256(Buffer.from(JSON.stringify(a.abi)));
