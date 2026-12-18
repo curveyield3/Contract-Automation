@@ -1295,4 +1295,83 @@ async function leaseGas(){
  fs.writeFileSync(process.env.RUNNER_TEMP+'/sdfxn-lease-gas.json',json(report));record('LEASE_GAS_RESULT',report);
 }
 
-(process.argv[2]==='setup'?setup():process.argv[2]==='funded-component'?setup(true):process.argv[2]==='funded-custody'?setup(true,true):process.argv[2]==='serve'?gateway():process.argv[2]==='compile-lease'?compileLease():process.argv[2]==='compile-merchant'?compileLease(true):process.argv[2]==='compile-merchant-component'?compileLease(true,true):process.argv[2]==='merchant-component'?sampledAccounting():process.argv[2]==='holder-component'?holderComponent():process.argv[2]==='lease-gas'?leaseGas():Promise.reject(Error('Unknown mode'))).catch(e=>{console.error(safeErr(e));process.exitCode=1});
+
+async function splitterComponent() {
+ const report={scope:'Exact FXNBoostFeeSplitter; real FXN and WETH on isolated Ethereum fork; no vault, Convex, or live action. Not integrated Escrow/T20 qualification.', source:MERCHANT_COMPILE_REF, compilerInput:MERCHANT_COMPILE_HASHES, commit:process.env.GITHUB_SHA, block:Number(process.env.FORK_BLOCK), actions:[]};
+ const dst=process.env.RUNNER_TEMP+'/sdfxn-splitter-component.json', save=()=>fs.writeFileSync(dst,json(report));
+ report.status='running';save();
+ try {
+  report.stage='check exact fork pin'; await verifyFork();build=out();
+  report.blockHash=(await P.getBlock(report.block)).hash;
+  eq(report.blockHash,process.env.FORK_HASH);
+  eq(report.blockHash,'0x115e0ab0a794b518f815dba91b4a11c82c9bd3408c187cbb8e93900ac6571ba6');
+  const actor=await P.getSigner(0), caller=await P.getSigner(1), callerAddress=await caller.getAddress();
+  const cy='0x47623c62f281807d615eeb4a2cee9d97f9d3c49', sd=A.safe, donor='0xabc6a4e345801cb5f57629e79cd5eb2e9e514e98';
+  const wethAddress='0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', assetABI=[...ERC,'function allowance(address,address) view returns(uint256)'];
+  const fxn=new E.Contract(A.fxn,assetABI,P), weth=new E.Contract(wethAddress,[...assetABI,'function deposit() payable'],caller);
+  for(const addr of [cy,sd,A.fxn,wethAddress]) assert.notEqual(await P.getCode(addr),'0x','expected real Ethereum contract '+addr);
+  const art=artifact('FXNBoostFeeSplitter'), abi=art.abi.filter(x=>x.type==='function').map(x=>x.name).sort();
+  eq(json(abi),json(['curveYieldSafe','distribute','owner','setStakeDaoBps','stakeDaoBps','stakeDaoSafe'].sort()));
+  const factory=new E.ContractFactory(art.abi,'0x'+art.evm.bytecode.object,actor);
+  for(const args of [[Z,sd,cy],[cy,Z,cy],[cy,sd,Z],[cy,sd,sd]]){
+   report.stage='reject invalid constructor';
+   await assert.rejects(()=>factory.deploy(...args),e=>e.code==='CALL_EXCEPTION');report.actions.push({label:report.stage,args,status:'rejected before broadcast'});save();
+  }
+  report.stage='deploy exact fee splitter';
+  const split=await factory.deploy(cy,sd,cy);
+  const deployed=await split.deploymentTransaction().wait();eq(deployed.status,1);
+  const addr=await split.getAddress(), runtime=await P.getCode(addr);
+  report.deployed={addr,hash:deployed.hash,block:deployed.blockNumber,codeHash:E.keccak256(runtime),runtimeBytes:(runtime.length-2)/2};
+  eq(await split.owner(),cy);eq(await split.stakeDaoSafe(),sd);eq(await split.curveYieldSafe(),cy);eq(await split.stakeDaoBps(),8000n);
+  const snapshot=async()=>{
+   const result={bps:await split.stakeDaoBps(),assets:{}};
+   for(const t of [fxn,weth]) {
+    const key=await t.getAddress();
+    result.assets[key]={split:await t.balanceOf(addr),sd:await t.balanceOf(sd),cy:await t.balanceOf(cy),caller:await t.balanceOf(callerAddress),donor:await t.balanceOf(donor),supply:await t.totalSupply()};
+   }
+   return result;
+  };
+  const step=async(label,expected,send,assertions)=>{
+    report.stage=label;const entry={label,expected,pre:await snapshot(),status:'pending'};report.actions.push(entry);save();
+    const t=await send();entry.hash=t.hash;save();const r=await t.wait();
+    entry.receipt={hash:r.hash,block:r.blockNumber,blockHash:r.blockHash,gas:r.gasUsed,status:r.status,logs:r.logs.map(x=>({address:x.address,data:x.data,topics:x.topics}))};
+    entry.post=await snapshot();save();eq(r.status,1);assertions(entry.pre,entry.post,r);entry.status='pass';save();
+  };
+  const reject=async(label,action)=>{
+    report.stage=label;const pre=await snapshot();await assert.rejects(action,e=>e.code==='CALL_EXCEPTION');const post=await snapshot();eq(json(pre),json(post));report.actions.push({label,pre,post,status:'rejected preflight; no broadcast'});save();
+  };
+  const fk=await fxn.getAddress(),wk=await weth.getAddress();
+  const donorSigner=await imp(donor);
+  try {await step('Fund test account from real fork FXN',{fxn:70n},()=>fxn.connect(donorSigner).transfer(callerAddress,70n),(a,b)=>{
+    eq(b.assets[fk].caller-a.assets[fk].caller,70n);eq(a.assets[fk].donor-b.assets[fk].donor,70n);eq(a.assets[fk].supply,b.assets[fk].supply);eq(json(a.assets[wk]),json(b.assets[wk]));
+  });} finally {await rpc('anvil_stopImpersonatingAccount',[donor]);}
+  await step('Wrap native fork ETH into real WETH',{weth:60n},()=>weth.deposit({value:60n}),(a,b)=>{eq(b.assets[wk].caller-a.assets[wk].caller,60n);eq(b.assets[wk].supply-a.assets[wk].supply,60n);eq(json(a.assets[fk]),json(b.assets[fk]));});
+  const owner=await imp(cy);
+  try {
+   const ownerSplit=split.connect(owner);
+   await reject('Unprivileged caller cannot change ratio',()=>split.connect(caller).setStakeDaoBps.staticCall(7500));
+   await reject('Owner cannot set ratio over 100%',()=>ownerSplit.setStakeDaoBps.staticCall(10001));
+   const change=async (ratio)=>step('Authorized ratio '+ratio,{ratio},()=>ownerSplit.setStakeDaoBps(ratio),(a,b,r)=>{
+    eq(b.bps,BigInt(ratio));eq(json(a.assets),json(b.assets));
+    const e=r.logs.filter(x=>x.address.toLowerCase()===addr.toLowerCase()).map(x=>split.interface.parseLog(x)).find(x=>x?.name==='SplitRatioSet');assert(e);eq(e.args.stakeDaoBps,BigInt(ratio));
+   });
+   const fund=async(t,k,n)=>step('Transfer fixture inventory '+k,{raw:n},()=>t.connect(caller).transfer(addr,n),(a,b)=>{
+    eq(b.assets[k].split-a.assets[k].split,n);eq(a.assets[k].caller-b.assets[k].caller,n);
+    eq(a.assets[k].sd,b.assets[k].sd);eq(a.assets[k].cy,b.assets[k].cy);eq(a.assets[k].supply,b.assets[k].supply);
+   });
+   const dist=async(k,n,bps)=>{const l=n*BigInt(bps)/10000n, r=n-l;await step('Permissionless in-kind split '+k,{raw:n,sd:l,cy:r,ratio:bps},()=>split.connect(caller).distribute(k),(a,b,receipt)=>{
+    eq(a.assets[k].split,n);eq(b.assets[k].split,0n);eq(b.assets[k].sd-a.assets[k].sd,l);eq(b.assets[k].cy-a.assets[k].cy,r);eq(a.assets[k].donor,b.assets[k].donor);eq(a.assets[k].caller,b.assets[k].caller);eq(b.assets[k].supply,a.assets[k].supply);
+    const other=k===fk?wk:fk;eq(json(a.assets[other]),json(b.assets[other]));eq(a.bps,b.bps);
+    const events=receipt.logs.filter(x=>x.address.toLowerCase()===addr.toLowerCase()).map(x=>split.interface.parseLog(x)).filter(x=>x?.name==='Distributed');
+    if(n===0n)eq(events.length,0);else {eq(events.length,1);eq(events[0].args.token,k);eq(events[0].args.toStakeDao,l);eq(events[0].args.toCurveYield,r);}
+   });};
+   await fund(fxn,fk,11n);await fund(weth,wk,13n);await dist(fk,11n,8000);await dist(wk,13n,8000);
+   await fund(fxn,fk,1n);await dist(fk,1n,8000);await dist(fk,0n,8000);
+   await change(0);await fund(weth,wk,5n);await dist(wk,5n,0);
+   await change(10000);await fund(fxn,fk,7n);await dist(fk,7n,10000);
+   await change(3333);await fund(fxn,fk,17n);await fund(weth,wk,19n);await dist(wk,19n,3333);await dist(fk,17n,3333);
+  } finally {await rpc('anvil_stopImpersonatingAccount',[cy]);}
+  report.status='pass';report.stage='complete';save();record('splitter component complete',{actions:report.actions.length,addr});
+ }catch(e){report.status='failed';report.error={short:safeErr(e),code:e.code||null};save();throw e}
+}
+(process.argv[2]==='splitter-component'?splitterComponent():process.argv[2]==='setup'?setup():process.argv[2]==='funded-component'?setup(true):process.argv[2]==='funded-custody'?setup(true,true):process.argv[2]==='serve'?gateway():process.argv[2]==='compile-lease'?compileLease():process.argv[2]==='compile-merchant'?compileLease(true):process.argv[2]==='compile-merchant-component'?compileLease(true,true):process.argv[2]==='merchant-component'?sampledAccounting():process.argv[2]==='holder-component'?holderComponent():process.argv[2]==='lease-gas'?leaseGas():Promise.reject(Error('Unknown mode'))).catch(e=>{console.error(safeErr(e));process.exitCode=1});
