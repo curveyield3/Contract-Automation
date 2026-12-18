@@ -13,12 +13,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   sandbox:
-    if: github.ref_name == 'main' || (github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && (contains(github.event.head_commit.message, '[fxn-merchant-compile]') || contains(github.event.head_commit.message, '[fxn-merchant-d02]')))
+    if: github.ref_name == 'main' || (github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && (contains(github.event.head_commit.message, '[fxn-merchant-compile]') || contains(github.event.head_commit.message, '[fxn-merchant-component]')))
     runs-on: ubuntu-latest
     timeout-minutes: 345
     env:
       LEASE_MERCHANT_COMPILE: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-merchant-compile]') }}
-      LEASE_MERCHANT_D02: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-merchant-d02]') }}
+      LEASE_MERCHANT_COMPONENT: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-merchant-component]') }}
       LEASE_GAS: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[sdFXN-lease-gas]') }}
     steps:
       - name: Initialize local paths
@@ -44,8 +44,8 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/sdfxn-deps" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund ethers@6.15.0 solc@0.8.28
           curl --fail --silent --show-error --location --retry 3 --max-time 60 'https://raw.githubusercontent.com/curveyield3/Smart-Contracts/28748d66691b6b5df74d2e52bd7c476b1b1b8723/VAULTS/sdFXN/sdFXN_OnlyBoost_standard_v3.json' -o "$RUNNER_TEMP/sdfxn-input.json"
           echo "1e4a57eb9bdf13b724423cead1aa331c08f7477fda47de8d3929a930c729c0c7  $RUNNER_TEMP/sdfxn-input.json" | sha256sum -c -
-          if [ "$LEASE_MERCHANT_D02" = "true" ]; then
-            node github-native-sim/sdfxn-interactive-fork/run.cjs compile-merchant-d02
+          if [ "$LEASE_MERCHANT_COMPONENT" = "true" ]; then
+            node github-native-sim/sdfxn-interactive-fork/run.cjs compile-merchant-component
             exit 0
           fi
           if [ "$LEASE_MERCHANT_COMPILE" = "true" ]; then
@@ -82,7 +82,7 @@ jobs:
           : "${SOURCE_RPC:?Missing RPC_ETHEREUM}"
           test "$(timeout 30 cast chain-id --rpc-url "$SOURCE_RPC")" = 1
           block="$(timeout 30 cast block-number --rpc-url "$SOURCE_RPC")"
-          if [ "$LEASE_MERCHANT_D02" = "true" ]; then block=26599198; fi
+          if [ "$LEASE_MERCHANT_COMPONENT" = "true" ]; then block=26599198; fi
           [[ "$block" =~ ^[0-9]+$ ]]
           export FORK_BLOCK="$block"
           echo "FORK_BLOCK=$block" >> "$GITHUB_ENV"
@@ -94,11 +94,11 @@ jobs:
             sleep 2
           done
           test "$(timeout 10 cast chain-id --rpc-url http://127.0.0.1:8545)" = 31337
-          if [ "$LEASE_GAS" = "true" ] || [ "$LEASE_MERCHANT_D02" = "true" ]; then
+          if [ "$LEASE_GAS" = "true" ] || [ "$LEASE_MERCHANT_COMPONENT" = "true" ]; then
             export FORK_HASH="$(timeout 30 cast block "$block" --rpc-url "$SOURCE_RPC" --json | jq -er .hash)"
             test "$FORK_HASH" = "$(timeout 30 cast block "$block" --rpc-url http://127.0.0.1:8545 --json | jq -er .hash)"
-            if [ "$LEASE_MERCHANT_D02" = "true" ]; then
-              timeout 180 node github-native-sim/sdfxn-interactive-fork/run.cjs merchant-d02
+            if [ "$LEASE_MERCHANT_COMPONENT" = "true" ]; then
+              timeout 180 node github-native-sim/sdfxn-interactive-fork/run.cjs merchant-component
             else
               node github-native-sim/sdfxn-interactive-fork/run.cjs lease-gas
             fi
@@ -113,14 +113,14 @@ jobs:
           path: ${{ runner.temp }}/sdfxn-lease-gas.json
           if-no-files-found: error
       - name: Publish sampled-accounting component evidence
-        if: env.LEASE_MERCHANT_D02 == 'true'
+        if: env.LEASE_MERCHANT_COMPONENT == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: sdfxn-merchant-d02-${{ github.run_id }}
-          path: ${{ runner.temp }}/sdfxn-merchant-d02.json
+          name: sdfxn-merchant-component-${{ github.run_id }}
+          path: ${{ runner.temp }}/sdfxn-merchant-component.json
           if-no-files-found: error
       - name: Open restricted wallet RPC tunnel
-        if: env.LEASE_GAS != 'true' && env.LEASE_MERCHANT_COMPILE != 'true' && env.LEASE_MERCHANT_D02 != 'true'
+        if: env.LEASE_GAS != 'true' && env.LEASE_MERCHANT_COMPILE != 'true' && env.LEASE_MERCHANT_COMPONENT != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -153,7 +153,7 @@ jobs:
           echo "RPC: $origin/rpc" >> "$GITHUB_STEP_SUMMARY"
           echo "FORK_ORIGIN=$origin" >> "$GITHUB_ENV"
       - name: Publish non-secret fork registration and funding manifest
-        if: env.LEASE_GAS != 'true' && env.LEASE_MERCHANT_COMPILE != 'true' && env.LEASE_MERCHANT_D02 != 'true'
+        if: env.LEASE_GAS != 'true' && env.LEASE_MERCHANT_COMPILE != 'true' && env.LEASE_MERCHANT_COMPONENT != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: sdfxn-interactive-session-${{ github.run_id }}
@@ -161,7 +161,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Maintain three-hour interactive testing session
-        if: env.LEASE_GAS != 'true' && env.LEASE_MERCHANT_COMPILE != 'true' && env.LEASE_MERCHANT_D02 != 'true'
+        if: env.LEASE_GAS != 'true' && env.LEASE_MERCHANT_COMPILE != 'true' && env.LEASE_MERCHANT_COMPONENT != 'true'
         shell: bash
         run: |
           set -euo pipefail

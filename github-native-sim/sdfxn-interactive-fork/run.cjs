@@ -194,13 +194,13 @@ const leaseProbeSource='// SPDX-License-Identifier: UNLICENSED\n'+
 ' function close(uint256 id) external {require(escrow.depositor(id)==msg.sender);delete fees[id];escrow.clear(id);}\n'+
 '}\n';
 // Blueprint v3 increment; source identity is immutable for this receipt.
-const MERCHANT_COMPILE_REF='5fd7b8b6a9eb0e7041c7ff3ac10cf442afbe89a5';
-const MERCHANT_COMPILE_HASHES={...LEASE_HASHES,FXNBoostAccountant:'3dcc47e111781a291d2d533f04acc8c83d6e92022989927d03dca3c93dedbc33'};
+const MERCHANT_COMPILE_REF='74272783d03af5abfd0d0a6289c95cca3cd6b757';
+const MERCHANT_COMPILE_HASHES={"FXNBoostAccountant":"b6b12efec01f3672595fce0c1d47e31be52921d04f19add1d20ba8825ff003e5","FXNBoostEscrow":"a5ea7a180c62748730d328d8cb5502a02974709831c4d9c03fcd8dcc53a299f8","FXNBoostShareMerchant":"86a7ef35e438ee655f17e139fd20fa1eec1fbd264a2cc918cf187272c9ce7c58"};
 
 // Component fixtures only. No custody, commercial parameters, native writes or executable security reproductions.
 const sampleFixtureSource=`// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.28;
-import {IFXNBoostPaymentReader} from "./FXNBoostAccountant.sol";
+import {FXNBoostAccountant, IFXNBoostPaymentReader} from "./FXNBoostAccountant.sol";
 contract SampleGauge {
  uint256 public deposited;
  function set(uint256 value) external { deposited=value; }
@@ -210,7 +210,35 @@ contract SampleGauge {
  function calc_withdraw_one_coin(uint256 amount,int128) external pure returns(uint256){return amount;}
 }
 contract SampleReceipt is IFXNBoostPaymentReader {
- function bookkeeping(uint256) external pure returns(DepositRecord memory){return DepositRecord(address(1),address(0),address(0),1e22,1e24,0,0,0);}
+ address public depositor;
+ uint256 public deposited=1e22;
+ uint256 public taxed;
+ uint256 public paid=1e24;
+ function set(address customer,uint256 principal,uint256 priorTax,uint256 paidFXN) external {
+   depositor=customer;deposited=principal;taxed=priorTax;paid=paidFXN;
+ }
+ function collect(uint256 increment) external {taxed+=increment;}
+ function bookkeeping(uint256) external view returns(DepositRecord memory){
+   return DepositRecord(depositor,address(0),address(0),deposited,paid,0,taxed,0);
+ }
+}
+contract SampleMerchant {
+ event Result(uint8 reason,uint256 tax);
+ function configure(FXNBoostAccountant a,address gauge) external {
+   a.configurePool(gauge,FXNBoostAccountant.Pool(gauge,2,0));
+ }
+ function open(FXNBoostAccountant a,address gauge,address customer) external {
+   a.open(customer,FXNBoostAccountant.Pricing(gauge,customer,2,100,5000,5000,10e18,0,100e18,100e18,1e18,1e18,1e18));
+ }
+ function check(FXNBoostAccountant a,SampleReceipt r) external {
+   (,uint8 reason,uint256 tax)=a.check(1);
+   if (tax!=0) {
+     require(a.assetDisposition(1).taxedLP==r.taxed()+tax);
+     r.collect(tax);
+     a.confirmExcess(1);
+   }
+   emit Result(reason,tax);
+ }
 }`;
 async function sampledAccounting(){
  await verifyFork();
@@ -232,6 +260,7 @@ async function sampledAccounting(){
  const e=BigInt((await P.getBlock('latest')).timestamp)/W+1n;
  await time(e*W+100n);
  await apply('opening rate',p.recordRates(e,[addr],[R]));
+ await apply('fixture open receipt',receipt.set(owner,10n**22n,0,10n**24n));
  await apply('open',p.open(owner,[addr,owner,2,100,2000,5000,allocation,0,100n*U,100n*U,U,0,U]));
  const terms=await p.leaseTerms(1n), start=terms.start, end=terms.end, next=(e+1n)*W;
  const results=[];
@@ -262,9 +291,35 @@ async function sampledAccounting(){
  await apply('settle observed tail',p.check(1n));
  z=await state(p);eq(z.deposit,allocation+second);eq(z.observedAt,end);eq(z.through,end);eq(z.excess,expected(end));
  results.push({label:'expiry clamp and last valid sample',state:z});
- const report={scope:'D02 only: exact Accountant; synthetic gauge/ve/valuation/receipt/rate boundaries on authenticated Ethereum Anvil fork. No token assets, upstream permissions, full lifecycle or real holder validation.',candidate:MERCHANT_COMPILE_REF,pin,hash,receipts,results};
- fs.writeFileSync(process.env.RUNNER_TEMP+'/sdfxn-merchant-d02.json',json(report));
- record('MERCHANT_D02_RESULT',{pin,hash,checks:results.length,receipts:receipts.length});
+
+ // A prior deduction is seeded as an input. The next exact deduction uses transient authorization
+ // and acknowledgement atomically; underlying custody behavior is not represented by this fixture.
+ const sm=await deploy('SampleMerchant',wallet), sg=await deploy('SampleGauge',wallet), sr=await deploy('SampleReceipt',wallet);
+ const ap=await deploy('FXNBoostAccountant',wallet,[await sm.getAddress(),owner,A.locker,await sr.getAddress()]);
+ const sa=await sg.getAddress();
+ await apply('D03 configure component',sm.configure(await ap.getAddress(),sa));
+ await apply('D03 seed fixture receipt',sr.set(owner,100n,89n,1000n));
+ await apply('D03 seed native read fixture',sg.set(allocation+4n));
+ const te=BigInt((await P.getBlock('latest')).timestamp)/W+1n;
+ await time(te*W+100n);
+ await apply('D03 opening rate',ap.recordRates(te,[sa],[U]));
+ await apply('D03 open component',sm.open(await ap.getAddress(),sa,owner));
+ const st=(await ap.leaseTerms(1n)).start;
+ const ds=async (label,at,reason,tax)=>{
+   await time(at);
+   const r=await apply(label,sm.check(await ap.getAddress(),await sr.getAddress()));
+   const event=r.logs.map(l=>{try{return sm.interface.parseLog(l);}catch{return null;}}).find(l=>l?.name==='Result');
+   assert(event);eq(event.args.reason,reason);eq(event.args.tax,tax);
+   results.push({label,at,reason,tax,actualTaxed:await sr.taxed(),state:await state(ap)});
+ };
+ await ds('D03 equality permits deduction',st+1n,0n,1n);
+ eq(await sr.taxed(),90n);eq((await state(ap)).excess,0n);
+ await ds('D03 above cumulative threshold',st+2n,2n,0n);
+ eq(await sr.taxed(),90n);eq((await state(ap)).excess,1n);
+ eq((await ap.assetDisposition(1n)).taxedLP,90n);
+ const report={scope:'D02/D03 component assertions only: exact Accountant; synthetic gauge/ve/valuation/receipt/rate boundaries on authenticated Ethereum Anvil fork. No token assets, upstream permissions, full lifecycle or real holder validation.',candidate:MERCHANT_COMPILE_REF,pin,hash,receipts,results};
+ fs.writeFileSync(process.env.RUNNER_TEMP+'/sdfxn-merchant-component.json',json(report));
+ record('MERCHANT_D03_RESULT',{pin,hash,checks:results.length,receipts:receipts.length});
 }
 
 async function compileLease(merchant=false,sample=false){
@@ -463,4 +518,4 @@ async function leaseGas(){
  fs.writeFileSync(process.env.RUNNER_TEMP+'/sdfxn-lease-gas.json',json(report));record('LEASE_GAS_RESULT',report);
 }
 
-(process.argv[2]==='setup'?setup():process.argv[2]==='serve'?gateway():process.argv[2]==='compile-lease'?compileLease():process.argv[2]==='compile-merchant'?compileLease(true):process.argv[2]==='compile-merchant-d02'?compileLease(true,true):process.argv[2]==='merchant-d02'?sampledAccounting():process.argv[2]==='lease-gas'?leaseGas():Promise.reject(Error('Unknown mode'))).catch(e=>{console.error(safeErr(e));process.exitCode=1});
+(process.argv[2]==='setup'?setup():process.argv[2]==='serve'?gateway():process.argv[2]==='compile-lease'?compileLease():process.argv[2]==='compile-merchant'?compileLease(true):process.argv[2]==='compile-merchant-component'?compileLease(true,true):process.argv[2]==='merchant-component'?sampledAccounting():process.argv[2]==='lease-gas'?leaseGas():Promise.reject(Error('Unknown mode'))).catch(e=>{console.error(safeErr(e));process.exitCode=1});
