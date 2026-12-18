@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "curveyield-security-preflight-request-v1",
+  "runMode": "SOURCE_PREFLIGHT",
+  "requestId": "curveyield-dex-v34-a70261b143f0-zip-intake",
+  "source": {
+    "repository": "curveyield3/Audit-Controller",
+    "commit": "b20363f04715fb14d73d73f32f5ee3b48c743056",
+    "archivePath": "campaigns/CurveYield_DEX_Simplified_Native_Fees_v34_source.zip",
+    "archiveSha256": "a70261b143f0cd2b2474fb732458ae71d6d45986a191a706e9c707f7b5e8064b"
+  }
+}
