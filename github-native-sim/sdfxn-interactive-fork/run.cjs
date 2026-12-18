@@ -173,13 +173,14 @@ async function fundedVaultCycle(m,failures,custody=false){
   await step('Approve LP to registered RewardVault',()=>pair.approve(m.vault,lp),(a,b)=>eq(b.vaultAllowance,lp));
   if(custody)await fundedLeaseCustody(m,user,pair,fxn,vault,lp,report,save);
  const beforeDeposit=await state();
+ const depositAmount=custody ? lp-E.parseEther('1') : lp;assert(depositAmount>0n&&beforeDeposit.userLP>=depositAmount);
   let shares;
-  await step('Deposit LP into registered RewardVault',()=>vault.deposit(lp,who),(a,b)=>{
-    shares=b.userShares-a.userShares;assert(shares>0n);eq(a.userLP-b.userLP,lp);eq(b.totalAssets-a.totalAssets,lp);
-    eq(b.holderGauge+b.sidecarGauge+b.sidecarLP+b.vaultLP-a.holderGauge-a.sidecarGauge-a.sidecarLP-a.vaultLP,lp);
+  await step('Deposit LP into registered RewardVault',()=>vault.deposit(depositAmount,who),(a,b)=>{
+    shares=b.userShares-a.userShares;assert(shares>0n);eq(a.userLP-b.userLP,depositAmount);eq(b.totalAssets-a.totalAssets,depositAmount);
+    eq(b.holderGauge+b.sidecarGauge+b.sidecarLP+b.vaultLP-a.holderGauge-a.sidecarGauge-a.sidecarLP-a.vaultLP,depositAmount);
   });
   const redeemPreview=await vault.redeem.staticCall(shares,who,who);
-  eq(redeemPreview,lp);
+  eq(redeemPreview,depositAmount);
   const redeemEstimate=await vault.redeem.estimateGas(shares,who,who);
   try {
   await step('Redeem all newly minted RewardVault shares',()=>vault.redeem(shares,who,who,{gasLimit:redeemEstimate*2n}),(a,b)=>{
@@ -194,7 +195,7 @@ async function fundedVaultCycle(m,failures,custody=false){
     report.redeemFailure={gasEstimate:redeemEstimate,gasUsed:error.receipt?.gasUsed??null,hash:error.receipt?.hash??null,diagnostic,state:await state()};
     record('REDEEM_FAILED',report.redeemFailure);save();throw error;
   }
-  report.passed=true;save();record('FUNDED_VAULT_RESULT',{actions:report.actions.length,pin:report.pin,lp,shares});
+  report.passed=true;save();record('FUNDED_VAULT_RESULT',{actions:report.actions.length,pin:report.pin,lp:depositAmount,shares});
  }catch(e){report.error=safeErr(e);save();throw e;}
 }
 
@@ -202,7 +203,17 @@ async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
   // Narrow integration increment: on-fork test signer supplies an explicit numeric rate.
   // No proof-verifier or production splitter qualification is inferred.
   const owner=await P.getSigner(0), ownerAddress=await owner.getAddress();
-  const who=await user.getAddress(), rateSigner=await P.getSigner(7), feeReceiver=await P.getSigner(8).then(x=>x.getAddress());
+  const who=await user.getAddress(), rateSigner=await P.getSigner(7);
+  const cySafe='0x47623C62f281807D615eeb4A2CEee9d97F9D3C49';
+  const safeView=['function getOwners() view returns(address[])'];
+  for(const at of [A.safe,cySafe]){
+    assert((await P.getCode(at)).length>2);
+    assert((await new E.Contract(at,safeView,P).getOwners()).length>0);
+  }
+  const splitter=await deploy('FXNBoostFeeSplitter',owner,[cySafe,A.safe,cySafe]);
+  const feeReceiver=await splitter.getAddress();
+  eq(await splitter.owner(),cySafe);eq(await splitter.stakeDaoSafe(),A.safe);
+  eq(await splitter.curveYieldSafe(),cySafe);eq(await splitter.stakeDaoBps(),8000n);
   const controller=ctr('ProtocolController',m.controller,owner), W=604800n, UNIT=10n**18n, rate=10n**11n;
   const nonce=await P.getTransactionCount(ownerAddress,'pending');
   const [escrowAddress,accountantAddress,holderAddress,merchantAddress]=[0,1,2,3].map(n=>E.getCreateAddress({from:ownerAddress,nonce:nonce+n}));
@@ -235,6 +246,9 @@ async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
     escrowLP:await pair.balanceOf(escrowAddress),escrowShares:await vault.balanceOf(escrowAddress),
     escrowFXN:await fxn.balanceOf(escrowAddress),heldFXN:await escrow.heldFXN(),
     receiverFXN:await fxn.balanceOf(feeReceiver),receiverShares:await vault.balanceOf(feeReceiver),
+    stakeDaoFXN:await fxn.balanceOf(A.safe),curveYieldFXN:await fxn.balanceOf(cySafe),
+    stakeDaoShares:await vault.balanceOf(A.safe),curveYieldShares:await vault.balanceOf(cySafe),
+    stakeDaoBps:await splitter.stakeDaoBps(),
     vaultSupply:await vault.totalSupply(),vaultAssets:await vault.totalAssets(),holderLP:await gauge.balanceOf(A.locker),
     currentShared:await gauge.sharedBalanceOf(A.locker),userWorking:await gauge.workingBalanceOf(who),
     nativeAllowed:await gauge.isStakerAllowed(A.locker,who),nativeOwner:await gauge.getStakerVoteOwner(who),
@@ -425,6 +439,41 @@ async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
       eq((await escrow.bookkeeping(3n)).depositor,Z);
       if(!finalized){assert(await rpc('evm_revert',[fixtureSnapshot]));report.custody.actions.push({label:'branch from same tested expiry snapshot to keeper-finalized case',status:'PASS'});save();}
     }
+    const split=splitter.connect(user);
+    await reject('nonowner cannot change proceeds ratio',()=>split.setStakeDaoBps.staticCall(5000));
+    const cfg=await imp(cySafe);
+    try{
+      await reject('split owner cannot exceed 100 percent',()=>splitter.connect(cfg).setStakeDaoBps.staticCall(10001));
+      const checkFXN=(a,b)=>{
+        const stake=a.receiverFXN*a.stakeDaoBps/10000n;
+        eq(b.stakeDaoFXN-a.stakeDaoFXN,stake);eq(b.curveYieldFXN-a.curveYieldFXN,a.receiverFXN-stake);
+        eq(b.receiverFXN,0n);eq(b.heldFXN,a.heldFXN);eq(b.escrowFXN,a.escrowFXN);
+        eq(b.userFXN,a.userFXN);return {stakeDao:stake,curveYield:a.receiverFXN-stake,rawAmount:a.receiverFXN};
+      };
+      await step('split real retained FXN from expired and renewed leases using default 80/20',()=>split.distribute(A.fxn),checkFXN);
+      await step('repeat empty FXN distribution leaves balances unchanged',()=>split.distribute(A.fxn),(a,b)=>eq(json(a),json(b)));
+      for(const ratio of [0,10000,8000]){
+        await step('confirmed CurveYield Safe sets ratio '+ratio,()=>splitter.connect(cfg).setStakeDaoBps(ratio),(a,b)=>{
+          eq(b.stakeDaoBps,BigInt(ratio));eq(a.stakeDaoFXN,b.stakeDaoFXN);eq(a.curveYieldFXN,b.curveYieldFXN);
+          return {ratio};
+        });
+        await step('seed one raw FXN unit for boundary distribution',()=>fxn.transfer(feeReceiver,1n),(a,b)=>{
+          eq(a.userFXN-b.userFXN,1n);eq(b.receiverFXN-a.receiverFXN,1n);
+        });
+        await step('conserve the raw unit without dust at ratio '+ratio,()=>split.distribute(A.fxn),checkFXN);
+      }
+      // These vault shares are real in-kind units; this seed is not evidence of a forced liquidation.
+      await step('approve actual vault LP for in-kind splitter exercise',()=>pair.approve(m.vault,UNIT));
+      await step('mint genuine vault shares from the pool LP',()=>vault.deposit(UNIT,who));
+      await step('seed actual vault shares in the common proceeds destination',()=>vault.transfer(feeReceiver,UNIT));
+      await step('split real vault receipt shares in kind 80/20',()=>split.distribute(m.vault),(a,b)=>{
+        const stake=a.receiverShares*8000n/10000n;
+        eq(b.stakeDaoShares-a.stakeDaoShares,stake);
+        eq(b.curveYieldShares-a.curveYieldShares,a.receiverShares-stake);
+        eq(b.receiverShares,0n);eq(b.escrowShares,a.escrowShares);eq(b.userLP,a.userLP);
+        eq(b.vaultSupply,a.vaultSupply);return {stakeDaoShares:stake,curveYieldShares:a.receiverShares-stake};
+      });
+    }finally{await rpc('anvil_stopImpersonatingAccount',[cySafe]);}
     await step('disable fork-only paired holder module',()=>safe.disableModule('0x0000000000000000000000000000000000000001',holderAddress),(a,b)=>{eq(b.module,false);return {module:false};});
     report.custody.passed=true;save();
   } finally {
@@ -520,7 +569,7 @@ const leaseProbeSource='// SPDX-License-Identifier: UNLICENSED\n'+
 '}\n';
 // Blueprint v3 increment; source identity is immutable for this receipt.
 const MERCHANT_COMPILE_REF='3ab6bb2fea20d5f87e60995cf67ea5c32bd2748e';
-const MERCHANT_COMPILE_HASHES={"FXNBoostAccountant":"548f7f5f3b1480de0a343d87d8fdb127b7b481457701857fdb5ab6d795003696","FXNBoostEscrow":"a5ea7a180c62748730d328d8cb5502a02974709831c4d9c03fcd8dcc53a299f8","FXNBoostShareMerchant":"783e8d4db5233714631e480d9bfdd3acb9f439e9f4edebc7b1a709a198ab63f4","FXNBoostHolderAdapter":"d580d1d915b287db09e75c36f32a27cd3f0c85169b0cfc114145ef1cce042df0"};
+const MERCHANT_COMPILE_HASHES={"FXNBoostAccountant":"548f7f5f3b1480de0a343d87d8fdb127b7b481457701857fdb5ab6d795003696","FXNBoostEscrow":"a5ea7a180c62748730d328d8cb5502a02974709831c4d9c03fcd8dcc53a299f8","FXNBoostShareMerchant":"783e8d4db5233714631e480d9bfdd3acb9f439e9f4edebc7b1a709a198ab63f4","FXNBoostHolderAdapter":"d580d1d915b287db09e75c36f32a27cd3f0c85169b0cfc114145ef1cce042df0","FXNBoostFeeSplitter":"e5c74c41d636f9d01082a1afd4f16678b4ac32366c8b0fd7baddcbe0ae9e2938"};
 
 // Component fixtures only. No custody, commercial parameters, native writes or executable security reproductions.
 const sampleFixtureSource=`// SPDX-License-Identifier: UNLICENSED
