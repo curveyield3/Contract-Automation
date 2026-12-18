@@ -1,9 +1,9 @@
 {
-  "sourceCommit": "7bc978bdda03d510961410e919ba87cf2da6d994",
-  "baselineSha256": "c695239d04d4c84046c730828b7183b58d64809a5bf3178a1df9a2e576b816f4",
-  "candidateSha256": "ea292104afcffd4f9a8b7c42246336c661e4a75b33cb8ea553320090f85233bf",
+  "sourceCommit": "480fa70d472b0fc04883fbd06718c8bc89660d4e",
+  "baselineSha256": "ea292104afcffd4f9a8b7c42246336c661e4a75b33cb8ea553320090f85233bf",
+  "candidateSha256": "fa20febc76b69be21d9444d61fa5bba1242417833f082a0d1abc1f5aeab7553c",
   "dependenciesBlob": "874d820109100b382bb5da926c77f1353f3992b8",
-  "baseline": "v10",
-  "candidate": "v11",
-  "purpose": "RED: prove v11 allows accrued SDT to follow transferred receipt before editing implementation."
+  "baseline": "v11",
+  "candidate": "v12",
+  "purpose": "Verify stationary earned SDT with transferable PPS shares on Ethereum; no public writes"
 }
