@@ -302,7 +302,18 @@ async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
       ]));
       end+=W;
       const quote=await trader.quoteExtension(id,end);
-      const expectedFee=terms.fee+feeShift*10n**14n;
+      const capacity=await trader.capacity(m.gauge),limit=capacity.full*current.capBps/10000n;
+      const left=(capacity.used-terms.allocation)*UNIT/limit,right=capacity.used*UNIT/limit;
+      const p20=UNIT/5n,p85=85n*UNIT/100n;
+      const curve=u=>u<=p20?u*3n/2n:u<=p85?3n*UNIT/10n+(u-p20)*10n/13n:8n*UNIT/10n+(u-p85)*4n/3n;
+      const boundaries=[left,...[p20,p85].filter(c=>left<c&&c<right),right];
+      let integral=0n;
+      for(let k=1;k<boundaries.length;k++){
+        const [p,q]=boundaries.slice(k-1,k+1);
+        integral+=(q-p)*(curve(p)+curve(q));
+      }
+      const mean=right===left?curve(left):integral/(2n*(right-left));
+      const expectedFee=(2000n+feeShift)*10n**14n+3000n*10n**14n*mean/UNIT;
       eq(quote.fee,expectedFee);eq(quote.due,0n);
       await reject('extension rejects a one-unit fee ceiling miss '+i,()=>trader.extendLease.staticCall(id,end,expectedFee-1n));
       const extReceipt=await step('extend same lease prospectively '+i,()=>trader.extendLease(id,end,expectedFee),(a,b)=>{
