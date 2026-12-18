@@ -260,7 +260,7 @@ async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
     assert(await holder.admittedGauge(m.gauge));
     await step('enable paired holder module on isolated Safe',()=>safe.enableModule(holderAddress),(a,b)=>{eq(a.module,false);eq(b.module,true);return {module:true};});
     const openingBlock=await P.getBlock('latest'), epoch=BigInt(openingBlock.timestamp)/W;
-    assert((epoch+1n)*W-BigInt(openingBlock.timestamp)>180n);
+    assert((epoch+1n)*W-BigInt(openingBlock.timestamp)>360n);
     await reject('unrelated signer cannot supply fixture rate',()=>acct.recordRates.staticCall(epoch,[m.gauge],[rate]));
     await step('seed explicit arithmetic-only rate through designated signer',()=>acct.connect(rateSigner).recordRates(epoch,[m.gauge],[rate]));
     eq(await acct.rewardRate(m.gauge,epoch),rate);
@@ -287,6 +287,41 @@ async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
       eq(a.userFXN-b.userFXN,topUp);eq(b.escrowFXN-a.escrowFXN,topUp);eq(b.heldFXN-a.heldFXN,topUp);
       eq(b.escrowShares,a.escrowShares);return {topUp};
     });
+    const segments=[{from:terms.start,fee:terms.fee}];
+    const firstLease=await acct.openLease(id);
+    const configurePricing=merchant.interface.getFunction('configure').selector;
+    await step('authorize existing pricing config selector',()=>controller.setPermission(merchantAddress,ownerAddress,configurePricing,true));
+    let end=terms.end;
+    await reject('unrelated caller cannot extend this lease',()=>merchant.extendLease.staticCall(id,end+W,UNIT));
+    await reject('owner cannot extend past the eight-epoch horizon',()=>trader.extendLease.staticCall(id,(epoch+9n)*W,UNIT));
+    for(let i=1;i<=2;i++){
+      await rpc('evm_increaseTime',[45]);
+      const current=await merchant.config(), feeShift=100n*BigInt(i);
+      await step('adjust only fee bands before prospective extension '+i,()=>merchant.configure([
+        current.minLP,current.collateralBps,2000n+feeShift,5000n+feeShift,current.capBps,current.refundBps
+      ]));
+      end+=W;
+      const quote=await trader.quoteExtension(id,end);
+      const expectedFee=terms.fee+feeShift*10n**14n;
+      eq(quote.fee,expectedFee);eq(quote.due,0n);
+      await reject('extension rejects a one-unit fee ceiling miss '+i,()=>trader.extendLease.staticCall(id,end,expectedFee-1n));
+      const extReceipt=await step('extend same lease prospectively '+i,()=>trader.extendLease(id,end,expectedFee),(a,b)=>{
+        eq(json(a),json(b));return {unchangedAssetCustody:true,sameId:id,newEnd:end,fee:expectedFee};
+      });
+      const moved=await acct.openLease(id);
+      const ts=BigInt((await P.getBlock(extReceipt.blockNumber)).timestamp);
+      eq(moved.terms.end,end);eq(moved.terms.fee,expectedFee);eq(moved.terms.chargeable,terms.chargeable);
+      eq(moved.terms.start,terms.start);eq(moved.terms.allocation,terms.allocation);
+      eq(moved.preleaseDepositTotal,firstLease.preleaseDepositTotal);eq(moved.preleaseVeFXN,firstLease.preleaseVeFXN);
+      eq(moved.through,ts);eq(moved.observedAt,ts);
+      eq((await acct.assetDisposition(id)).retainedFXN,0n);
+      segments.push({from:ts,fee:expectedFee});
+      const expectedThrough=segments.slice(0,-1).reduce((total,v,k)=>{
+        return total+((terms.chargeable*rate*(segments[k+1].from-v.from))/UNIT)*(3n*v.fee)/(5n*UNIT);
+      },0n);
+      eq(moved.rent,expectedThrough);
+      report.custody.actions.at(-1).expected.accruedAtExtension=expectedThrough;save();
+    }
     await reject('unrelated claimant cannot close before expiry',()=>merchant.closeLease.staticCall(id));
     await rpc('evm_increaseTime',[120]);
     const close=await step('owner cancels, receives all collateral and exact unused rent',()=>trader.closeLease(id),(a,b)=>{
@@ -300,7 +335,10 @@ async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
     });
     const ts=BigInt((await P.getBlock(close.blockNumber)).timestamp);
     eq(ts/W,epoch);
-    const rent=((terms.chargeable*rate*(ts-terms.start))/UNIT)*(3n*terms.fee)/(5n*UNIT);
+    const rent=segments.reduce((total,v,k)=>{
+      const through=segments[k+1]?.from??ts;
+      return total+((terms.chargeable*rate*(through-v.from))/UNIT)*(3n*v.fee)/(5n*UNIT);
+    },0n);
     const closed=report.custody.actions.at(-1);
     eq(closed.post.receiverFXN-closed.pre.receiverFXN,rent);
     eq(closed.post.userFXN-closed.pre.userFXN,closed.pre.heldFXN-rent);
@@ -399,8 +437,8 @@ const leaseProbeSource='// SPDX-License-Identifier: UNLICENSED\n'+
 ' function close(uint256 id) external {require(escrow.depositor(id)==msg.sender);delete fees[id];escrow.clear(id);}\n'+
 '}\n';
 // Blueprint v3 increment; source identity is immutable for this receipt.
-const MERCHANT_COMPILE_REF='41ee46816451fc9bfc10a73ea5d9b4d7cfb90e39';
-const MERCHANT_COMPILE_HASHES={"FXNBoostAccountant":"c9c353992d0d07940c14c32168acbcee1775598091edec6944767d6de5193821","FXNBoostEscrow":"a5ea7a180c62748730d328d8cb5502a02974709831c4d9c03fcd8dcc53a299f8","FXNBoostShareMerchant":"86a7ef35e438ee655f17e139fd20fa1eec1fbd264a2cc918cf187272c9ce7c58","FXNBoostHolderAdapter":"d580d1d915b287db09e75c36f32a27cd3f0c85169b0cfc114145ef1cce042df0"};
+const MERCHANT_COMPILE_REF='d0d33dbff53fde9138d12b58e116c0947c29f401';
+const MERCHANT_COMPILE_HASHES={"FXNBoostAccountant":"957db585b749e00e3f9f704469ed7dcc023560262e32950d75d33935495ec596","FXNBoostEscrow":"a5ea7a180c62748730d328d8cb5502a02974709831c4d9c03fcd8dcc53a299f8","FXNBoostShareMerchant":"42bd13666b7fb9d58054a38082fe2fc9f115569a8143fbfc0a99bde665da56a6","FXNBoostHolderAdapter":"d580d1d915b287db09e75c36f32a27cd3f0c85169b0cfc114145ef1cce042df0"};
 
 // Component fixtures only. No custody, commercial parameters, native writes or executable security reproductions.
 const sampleFixtureSource=`// SPDX-License-Identifier: UNLICENSED
