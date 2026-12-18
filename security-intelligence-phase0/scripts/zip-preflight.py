@@ -270,11 +270,20 @@ def main():
             need(run.returncode == 0, "PLAN", (run.stderr.strip().splitlines() or ["Canonical planner gave no diagnostic."])[-1][:600])
             plan = json.loads((plan_path/"toolchain-plan.json").read_text())
             need(plan["sourceZipSha256"] == actual, "CHECKSUM", "Canonical planner digest disagrees with the admitted ZIP.")
-            need(not plan["unsupported"], "PLAN", json.dumps(plan["unsupported"][:25], ensure_ascii=True))
             report["stage"] = "project and compiler configuration"
             visible = {f for f in files if not set(f.split("/")) & SKIP
                         and not any(x.upper() == "ARCHIVE DO NOT USE" for x in f.split("/"))}
             report["build"] = check_build(z, visible, plan)
+            root = report["build"]["root"]
+            prefix = "" if root == "." else root+"/"
+            warnings = plan["unsupported"]
+            blockers = [item for item in warnings if not item.get("path") or
+                        (item["path"].startswith(prefix) and
+                         not set(item["path"][len(prefix):].split("/")) & DEPS)]
+            if warnings:
+                report["plannerWarnings"] = warnings[:25]
+                report["plannerWarningCount"] = len(warnings)
+            need(not blockers, "PLAN", json.dumps(blockers[:25], ensure_ascii=True))
         report.update(status="passed", stage="complete")
     except (CheckError, OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, zipfile.BadZipFile, RuntimeError,
             subprocess.SubprocessError, NotImplementedError) as exc:
@@ -286,7 +295,7 @@ def main():
         (args.out/"report.json").write_text(json.dumps(report, indent=2, ensure_ascii=True)+"\n")
         title = "PASSED" if report["status"] == "passed" else "FAILED"
         summary = [f"# CurveYield Security phase 0 Pre Flight: {title}", "", f"Stage: {report['stage']}."]
-        for k in ("reason","fix","build"):
+        for k in ("reason","fix","build","plannerWarningCount"):
             if k in report:
                 summary += ["", f"**{k.title()}**", "", "    "+json.dumps(report[k], ensure_ascii=True)]
         if report.get("archiveSha256"):
