@@ -37,7 +37,7 @@ async function tx(label,p){const t=await p,r=await t.wait();eq(r.status,1);recor
 async function deploy(n,s,args=[]){const a=artifact(n),c=await new E.ContractFactory(a.abi,'0x'+a.evm.bytecode.object,s).deploy(...args);await tx('deploy '+n,Promise.resolve(c.deploymentTransaction()));return c}
 async function imp(a){eq(await rpc('eth_chainId'),'0x7a69');await rpc('anvil_impersonateAccount',[a]);await rpc('anvil_setBalance',[a,E.toQuantity(E.parseEther('100'))]);return new E.JsonRpcSigner(P,a)}
 async function verifyFork(){eq(await rpc('eth_chainId'),'0x7a69');const n=await rpc('anvil_nodeInfo');assert(n.forkConfig||n.fork_config,'not a fork');return n}
-async function setup(funded=false){
+async function setup(funded=false,custody=false){
  await verifyFork();build=out();
  if(funded){
   const block=await P.getBlock(26599198);
@@ -82,7 +82,7 @@ async function setup(funded=false){
    manifest.pools[id]={gauge:g,asset:t,vault:v,sidecar:side,rewardReceiver:r,pid:match?.pid??null};record('registered',{id,...manifest.pools[id]});
   }catch(e){assert(await rpc('evm_revert',[snap]));failures.push({id,error:safeErr(e)});record('unavailable',{id,error:safeErr(e)})}
  }
- if(funded)return fundedVaultCycle(manifest.pools['fxn-sdfxn'],failures);
+ if(funded)return fundedVaultCycle({...manifest.pools['fxn-sdfxn'],controller:pcA},failures,custody);
  // Synthetic balances only on this fork. Discover the precise balance storage key,
  // prove it changes only the requested balance, and restore unsuccessful probes.
  async function fund(token,amount){
@@ -115,8 +115,8 @@ async function setup(funded=false){
  assert(Object.keys(manifest.pools).length>0,'No vault deployed');
 }
 
-async function fundedVaultCycle(m,failures){
- const report={scope:'Pinned Ethereum fork: actual FXN transfer, native sdFXN mint, Curve LP, registered RewardVault deposit and complete user exit. No synthetic token balances or live writes. Merchant lease not covered.',pin:Number(process.env.FORK_BLOCK),hash:process.env.FORK_HASH,pool:m||null,registrationFailures:failures,actions:[]};
+async function fundedVaultCycle(m,failures,custody=false){
+ const report={scope:custody?'Pinned Ethereum funded Merchant/Accountant/Escrow/Holder custody increment; rate and fee-recipient fixtures are explicit, no production claims.':'Pinned Ethereum fork: actual FXN transfer, native sdFXN mint, Curve LP, registered RewardVault deposit and complete user exit. No synthetic token balances or live writes. Merchant lease not covered.',pin:Number(process.env.FORK_BLOCK),hash:process.env.FORK_HASH,pool:m||null,registrationFailures:failures,actions:[]};
  const dst=process.env.RUNNER_TEMP+'/sdfxn-funded-component.json';
  const save=()=>fs.writeFileSync(dst,json(report));
  save();
@@ -150,7 +150,7 @@ async function fundedVaultCycle(m,failures){
     save();check?.(before,after);
     return after;
   };
-  const qty=E.parseEther('20'),half=qty/2n;
+  const qty=E.parseEther(custody?'40':'20'),half=E.parseEther('10');
   const donorSigner=await imp(donor);
   try{await step('Transfer existing FXN to fixture user',()=>fxn.connect(donorSigner).transfer(who,qty),(a,b)=>{
     eq(b.userFxn-a.userFxn,qty);eq(a.donorFxn-b.donorFxn,qty);
@@ -171,7 +171,8 @@ async function fundedVaultCycle(m,failures){
     lp=b.userLP-a.userLP;assert(lp>=minimum);eq(a.userFxn-b.userFxn,half);eq(a.userSdFxn-b.userSdFxn,sdUse);
   });
   await step('Approve LP to registered RewardVault',()=>pair.approve(m.vault,lp),(a,b)=>eq(b.vaultAllowance,lp));
-  const beforeDeposit=await state();
+  if(custody)await fundedLeaseCustody(m,user,pair,fxn,vault,lp,report,save);
+ const beforeDeposit=await state();
   let shares;
   await step('Deposit LP into registered RewardVault',()=>vault.deposit(lp,who),(a,b)=>{
     shares=b.userShares-a.userShares;assert(shares>0n);eq(a.userLP-b.userLP,lp);eq(b.totalAssets-a.totalAssets,lp);
@@ -185,6 +186,132 @@ async function fundedVaultCycle(m,failures){
   report.passed=true;save();record('FUNDED_VAULT_RESULT',{actions:report.actions.length,pin:report.pin,lp,shares});
  }catch(e){report.error=safeErr(e);save();throw e;}
 }
+
+async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
+  // Narrow integration increment: on-fork test signer supplies an explicit numeric rate.
+  // No proof-verifier or production splitter qualification is inferred.
+  const owner=await P.getSigner(0), ownerAddress=await owner.getAddress();
+  const who=await user.getAddress(), rateSigner=await P.getSigner(7), feeReceiver=await P.getSigner(8).then(x=>x.getAddress());
+  const controller=ctr('ProtocolController',m.controller,owner), W=604800n, UNIT=10n**18n, rate=10n**11n;
+  const nonce=await P.getTransactionCount(ownerAddress,'pending');
+  const [escrowAddress,accountantAddress,holderAddress,merchantAddress]=[0,1,2,3].map(n=>E.getCreateAddress({from:ownerAddress,nonce:nonce+n}));
+  const addr=await rateSigner.getAddress();
+  const created=[escrowAddress,accountantAddress,holderAddress,merchantAddress];
+  for(const at of created)eq(await P.getCode(at),'0x');
+  const escrow=await deploy('FXNBoostEscrow',owner,[merchantAddress,A.safe,feeReceiver,A.fxn,m.controller,accountantAddress]);
+  const acct=await deploy('FXNBoostAccountant',owner,[merchantAddress,addr,A.locker,escrowAddress]);
+  const holder=await deploy('FXNBoostHolderAdapter',owner,[merchantAddress,A.safe,A.voter,A.locker,A.fxn,m.controller]);
+  const merchant=await deploy('FXNBoostShareMerchant',owner,[m.controller,A.ve,A.locker,holderAddress,escrowAddress,accountantAddress,A.fxn,10000]);
+  for(const [i,c] of [escrow,acct,holder,merchant].entries()){
+    eq(await c.getAddress(),created[i]);
+    assert((await P.getCode(created[i])).length>2);
+  }
+  eq(await escrow.MERCHANT(),merchantAddress);eq(await escrow.ACCOUNTANT(),accountantAddress);
+  eq(await escrow.FEE_SPLITTER(),feeReceiver);eq(await acct.MERCHANT(),merchantAddress);
+  eq(await acct.VERIFIER(),addr);eq(await holder.MERCHANT(),merchantAddress);
+  eq(await merchant.HOLDER(),holderAddress);eq(await merchant.ESCROW(),escrowAddress);
+  eq(await merchant.ACCOUNTANT(),accountantAddress);
+  const gauge=new E.Contract(m.gauge,[...GAUGE,'function workingBalanceOf(address) view returns(uint256)',
+    'function sharedBalanceOf(address) view returns(uint256)','function isStakerAllowed(address,address) view returns(bool)',
+    'function acceptSharedVote(address)'],user);
+  const safe=new E.Contract(A.safe,['function enableModule(address)','function disableModule(address,address)',
+    'function isModuleEnabled(address) view returns(bool)'],await imp(A.safe));
+  const id=1n, lpAllocation=UNIT, topUp=UNIT/100n;
+  report.custody={source:MERCHANT_COMPILE_REF,feeReceiver,rateSigner:addr,addresses:{merchantAddress,escrowAddress,accountantAddress,holderAddress},actions:[]};
+  const balances=async()=>({
+    userLP:await pair.balanceOf(who),userFXN:await fxn.balanceOf(who),
+    merchantLP:await pair.balanceOf(merchantAddress),merchantFXN:await fxn.balanceOf(merchantAddress),
+    escrowLP:await pair.balanceOf(escrowAddress),escrowShares:await vault.balanceOf(escrowAddress),
+    escrowFXN:await fxn.balanceOf(escrowAddress),heldFXN:await escrow.heldFXN(),
+    receiverFXN:await fxn.balanceOf(feeReceiver),receiverShares:await vault.balanceOf(feeReceiver),
+    vaultSupply:await vault.totalSupply(),vaultAssets:await vault.totalAssets(),holderLP:await gauge.balanceOf(A.locker),
+    currentShared:await gauge.sharedBalanceOf(A.locker),userWorking:await gauge.workingBalanceOf(who),
+    nativeAllowed:await gauge.isStakerAllowed(A.locker,who),nativeOwner:await gauge.getStakerVoteOwner(who),
+    reserved:await acct.reserved(m.gauge),active:await acct.leaseOf(m.gauge,who),
+    receipt:(await escrow.bookkeeping(id)).toArray(),module:await safe.isModuleEnabled(holderAddress),
+    userLPAllowance:await pair.allowance(who,merchantAddress),userFXNAllowance:await fxn.allowance(who,merchantAddress)
+  });
+  const step=async(label,submit,check)=>{
+    const pre=await balances(), receipt=await tx(label,submit()),post=await balances();
+    const entry={label,pre,post,hash:receipt.hash,block:receipt.blockNumber,gas:receipt.gasUsed,status:'RECORDED',
+      logs:receipt.logs.map(x=>({address:x.address,data:x.data,topics:x.topics}))};
+    report.custody.actions.push(entry);save();
+    try{entry.expected=check?.(pre,post,receipt)??null;entry.status='PASS';save();}
+    catch(e){entry.status='FAIL';entry.error=safeErr(e);save();throw e;}
+    return receipt;
+  };
+  const reject=async(label,call)=>{
+    const pre=await balances();
+    await assert.rejects(call,e=>e.code==='CALL_EXCEPTION');
+    const post=await balances();eq(json(pre),json(post));
+    report.custody.actions.push({label,pre,post,expected:'CALL_EXCEPTION; all captured state unchanged',status:'PASS'});
+    save();
+  };
+  try{
+    assert(lp>3n*UNIT);
+    eq(await gauge.balanceOf(who),0n);eq(await gauge.getStakerVoteOwner(who),Z);
+    const configure=merchant.interface.getFunction('configurePool').selector;
+    await step('authorize exact merchant pool configuration selector',()=>controller.setPermission(merchantAddress,ownerAddress,configure,true));
+    assert(await controller.allowed(merchantAddress,ownerAddress,configure));
+    const fxnIndex=(await pair.coins(0)).toLowerCase()===A.fxn?0:1;
+    await step('configure the registered native FXN pool',()=>merchant.configurePool(m.gauge,[m.asset,3,fxnIndex]));
+    eq((await acct.pools(m.gauge)).lpPool,m.asset);
+    await step('admit actual registered gauge via fork Safe',()=>holder.connect(safe.runner).admitGauge(m.gauge));
+    assert(await holder.admittedGauge(m.gauge));
+    await step('enable paired holder module on isolated Safe',()=>safe.enableModule(holderAddress),(a,b)=>{eq(a.module,false);eq(b.module,true);return {module:true};});
+    const openingBlock=await P.getBlock('latest'), epoch=BigInt(openingBlock.timestamp)/W;
+    assert((epoch+1n)*W-BigInt(openingBlock.timestamp)>180n);
+    await reject('unrelated signer cannot supply fixture rate',()=>acct.recordRates.staticCall(epoch,[m.gauge],[rate]));
+    await step('seed explicit arithmetic-only rate through designated signer',()=>acct.connect(rateSigner).recordRates(epoch,[m.gauge],[rate]));
+    eq(await acct.rewardRate(m.gauge,epoch),rate);
+    const trader=merchant.connect(user),q=await trader.quote(m.gauge,who,lpAllocation,2);
+    eq(q.vault,m.vault);eq(q.chargeable,lpAllocation);eq(q.rate,rate);
+    assert(q.collateral<=lp&&q.initialRent>0n&&await fxn.balanceOf(who)>q.initialRent+topUp);
+    await step('approve exact collateral',()=>pair.approve(merchantAddress,q.collateral),(a,b)=>{eq(b.userLPAllowance,q.collateral);return {lpAllowance:q.collateral};});
+    await step('approve opening rent plus exact top-up',()=>fxn.approve(merchantAddress,q.initialRent+topUp),(a,b)=>{eq(b.userFXNAllowance,q.initialRent+topUp);return {fxnAllowance:q.initialRent+topUp};});
+    await step('open real custody lease, route into native registered vault and grant share',()=>trader.openLease(m.gauge,who,lpAllocation,2,q.initialRent,q.collateral),(a,b,r)=>{
+      // The mined block may be later than the quote. Recover the actual raw rent from the known event.
+      const opened=r.logs.flatMap(x=>{try{return [merchant.interface.parseLog(x)]}catch{return [];}}).find(x=>x?.name==='Opened');
+      assert(opened);eq(opened.args.id,id);eq(opened.args.collateral,q.collateral);
+      const actual=opened.args.initialRent;assert(actual>0n&&actual<=q.initialRent);
+      eq(a.userLP-b.userLP,q.collateral);eq(b.escrowShares-a.escrowShares,q.collateral);
+      eq(b.vaultSupply-a.vaultSupply,q.collateral);eq(b.vaultAssets-a.vaultAssets,q.collateral);
+      eq(a.userFXN-b.userFXN,actual);eq(b.escrowFXN-a.escrowFXN,actual);eq(b.heldFXN,actual);
+      eq(b.escrowLP,0n);eq(b.merchantLP,0n);eq(b.merchantFXN,0n);
+      eq(b.active,id);eq(b.reserved,lpAllocation);eq(b.nativeAllowed,true);eq(b.nativeOwner,Z);
+      return {escrowShares:q.collateral,initialRentFromEvent:actual,reserved:lpAllocation,nativeAllowed:true};
+    });
+    const terms=await acct.leaseTerms(id);
+    await step('accept native sharing through actual gauge',()=>gauge.acceptSharedVote(A.locker),(a,b)=>{eq(a.nativeOwner,Z);eq(b.nativeOwner,A.locker);eq(b.escrowShares,a.escrowShares);return {nativeOwner:A.locker};});
+    await step('top up the existing escrow receipt',()=>trader.pay(id,topUp),(a,b)=>{
+      eq(a.userFXN-b.userFXN,topUp);eq(b.escrowFXN-a.escrowFXN,topUp);eq(b.heldFXN-a.heldFXN,topUp);
+      eq(b.escrowShares,a.escrowShares);return {topUp};
+    });
+    await reject('unrelated claimant cannot close before expiry',()=>merchant.closeLease.staticCall(id));
+    await rpc('evm_increaseTime',[120]);
+    const close=await step('owner cancels, receives all collateral and exact unused rent',()=>trader.closeLease(id),(a,b)=>{
+      eq(b.userLP-a.userLP,q.collateral);eq(a.escrowShares-b.escrowShares,q.collateral);
+      eq(a.vaultSupply-b.vaultSupply,q.collateral);eq(a.vaultAssets-b.vaultAssets,q.collateral);
+      eq(b.escrowShares,0n);eq(b.active,0n);eq(b.reserved,0n);eq(b.heldFXN,0n);
+      eq(b.escrowFXN,0n);eq(b.merchantFXN,0n);eq(b.merchantLP,0n);
+      eq(b.nativeAllowed,false);eq(b.nativeOwner,Z);eq(b.receipt[0],Z);
+      eq(b.userFXN-a.userFXN+b.receiverFXN-a.receiverFXN,a.heldFXN);
+      return {returnedPrincipal:q.collateral,conservedFXN:a.heldFXN};
+    });
+    const ts=BigInt((await P.getBlock(close.blockNumber)).timestamp);
+    eq(ts/W,epoch);
+    const rent=((terms.chargeable*rate*(ts-terms.start))/UNIT)*(3n*terms.fee)/(5n*UNIT);
+    const closed=report.custody.actions.at(-1);
+    eq(closed.post.receiverFXN-closed.pre.receiverFXN,rent);
+    eq(closed.post.userFXN-closed.pre.userFXN,closed.pre.heldFXN-rent);
+    closed.expected.independentRent=rent;closed.expected.independentRefund=closed.pre.heldFXN-rent;save();
+    await step('disable fork-only paired holder module',()=>safe.disableModule('0x0000000000000000000000000000000000000001',holderAddress),(a,b)=>{eq(b.module,false);return {module:false};});
+    report.custody.passed=true;save();
+  } finally {
+    await rpc('anvil_stopImpersonatingAccount',[A.safe]);
+  }
+}
+
 const READ=new Set(['eth_chainId','net_version','web3_clientVersion','eth_blockNumber','eth_getBalance','eth_getCode','eth_getStorageAt','eth_getTransactionCount','eth_call','eth_estimateGas','eth_gasPrice','eth_maxPriorityFeePerGas','eth_feeHistory','eth_getBlockByNumber','eth_getBlockByHash','eth_getTransactionByHash','eth_getTransactionReceipt','eth_getLogs','eth_getBlockTransactionCountByNumber','eth_getBlockTransactionCountByHash','eth_getTransactionByBlockNumberAndIndex','eth_getTransactionByBlockHashAndIndex','eth_syncing','eth_getProof','eth_createAccessList']);
 async function gateway(){
  await verifyFork();
@@ -716,4 +843,4 @@ async function leaseGas(){
  fs.writeFileSync(process.env.RUNNER_TEMP+'/sdfxn-lease-gas.json',json(report));record('LEASE_GAS_RESULT',report);
 }
 
-(process.argv[2]==='setup'?setup():process.argv[2]==='funded-component'?setup(true):process.argv[2]==='serve'?gateway():process.argv[2]==='compile-lease'?compileLease():process.argv[2]==='compile-merchant'?compileLease(true):process.argv[2]==='compile-merchant-component'?compileLease(true,true):process.argv[2]==='merchant-component'?sampledAccounting():process.argv[2]==='holder-component'?holderComponent():process.argv[2]==='lease-gas'?leaseGas():Promise.reject(Error('Unknown mode'))).catch(e=>{console.error(safeErr(e));process.exitCode=1});
+(process.argv[2]==='setup'?setup():process.argv[2]==='funded-component'?setup(true):process.argv[2]==='funded-custody'?setup(true,true):process.argv[2]==='serve'?gateway():process.argv[2]==='compile-lease'?compileLease():process.argv[2]==='compile-merchant'?compileLease(true):process.argv[2]==='compile-merchant-component'?compileLease(true,true):process.argv[2]==='merchant-component'?sampledAccounting():process.argv[2]==='holder-component'?holderComponent():process.argv[2]==='lease-gas'?leaseGas():Promise.reject(Error('Unknown mode'))).catch(e=>{console.error(safeErr(e));process.exitCode=1});
