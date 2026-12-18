@@ -1,6 +1,8 @@
 // Independent maintenance checks over the admitted build; not a security verdict.
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
+import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {runProcess} from './execution.mjs';
 import {sourceIsInScope} from './phase0-audit-scope-v1.mjs';
@@ -132,13 +134,57 @@ async function checkUpgrades(report,{build,projectRoot,auditScope,out,bundle}){
     report.units.push(row);
     const match=matched.get(u.unitId);if(!match)continue;
     row.buildInfoSha256=match.sha256;
-    const d=JSON.parse(match.bytes);
-    const names=Object.entries(d.output.contracts).flatMap(([s,c])=>Object.keys(c??{}).map(n=>({s,n,raw:c[n]})));
+    let d=JSON.parse(match.bytes);
+    let names=Object.entries(d.output.contracts).flatMap(([s,c])=>Object.keys(c??{}).map(n=>({s,n,raw:c[n]})));
     row.missingStorageLayoutCount=names.filter(x=>!x.raw.storageLayout).length;
     row.missingAstCount=names.filter(x=>!d.output.sources[x.s]?.ast).length;
-    if(row.missingStorageLayoutCount||row.missingAstCount){row.status='MISSING_STORAGE_LAYOUT_OR_AST';continue;}
+    const hasFullLayoutSelection=input=>{
+      const x=input?.settings?.outputSelection;
+      return x && Object.keys(x).length>0 && Object.values(x).every(s=>s?.['*']?.includes('storageLayout'));
+    };
+    if(row.missingStorageLayoutCount||row.missingAstCount||!hasFullLayoutSelection(d.input)){
+      // Scope and behavior stay tied to the admitted build. Only compiler output
+      // selection changes, not codegen settings, sources, or the deployed artifact.
+      row.status='VALIDATION_BUILD_INFO_REQUIRED';
+      const remaining=Math.min(65_000,deadline-Date.now());
+      if(remaining<1000){row.error='No bounded compilation budget remains.';continue;}
+      const version=ver(u.compilerVersion);
+      if(!version){row.error='Exact native compiler version is unavailable.';continue;}
+      const bin=path.join(os.homedir(),'.svm',version,'solc-'+version);
+      const input={...d.input,settings:{...d.input.settings,
+        outputSelection:{'*':{'':['ast'],'*':['storageLayout','evm.bytecode.object','evm.bytecode.linkReferences','evm.deployedBytecode.object','evm.methodIdentifiers']}}}};
+      // Do not mix formal solver queries or external import callbacks into this evidence build.
+      delete input.settings.modelChecker;
+      const run=spawnSync(bin,['--standard-json','--no-import-callback'],{
+        input:JSON.stringify(input),encoding:'utf8',timeout:remaining,killSignal:'SIGKILL',maxBuffer:40*1024*1024,
+        cwd:os.tmpdir(),env:{PATH:'/usr/bin:/bin',HOME:os.tmpdir(),LANG:'C'}});
+      row.validationInputSha256=jsonDigest(input);
+      row.validationCompileExitCode=run.status;
+      row.validationCompileError=run.error?.code??null;
+      if(run.error||run.status!==0){row.error='Supplemental compiler did not complete; see exit and timeout fields.';continue;}
+      let output;
+      try{output=JSON.parse(run.stdout);}catch{row.error='Supplemental compiler emitted invalid JSON.';continue;}
+      const errors=arr(output.errors).filter(e=>e.severity==='error');
+      if(errors.length){row.error=String(errors[0].message??'Compiler error').slice(0,1000);continue;}
+      row.validationOutputSha256=jsonDigest(output);
+      const expected=arr(bundle.artifacts).filter(a=>a.compilationUnitId===u.unitId&&sourceIsInScope(a.sourceName,auditScope)&&
+        String(a.deployedBytecode??'').length>2);
+      row.runtimeMatches=0;
+      for(const a of expected){
+        const q=output.contracts?.[a.sourceName]?.[a.contractName];
+        if(q&&'0x'+q.evm?.deployedBytecode?.object===a.deployedBytecode&&'0x'+q.evm?.bytecode?.object===a.bytecode)row.runtimeMatches++;
+      }
+      row.expectedRuntimeMatches=expected.length;
+      if(!expected.length||row.runtimeMatches!==expected.length){row.error='Supplemental compiler could not match every admitted in-scope creation and runtime artifact.';continue;}
+      d={...d,input,output};
+      row.buildInfoMode='ADDITIONAL_OUTPUT_ONLY_RUNTIME_MATCHED';
+      names=Object.entries(d.output.contracts).flatMap(([s,c])=>Object.keys(c??{}).map(n=>({s,n,raw:c[n]})));
+      if(names.some(x=>!x.raw.storageLayout||!d.output.sources[x.s]?.ast)){row.error='Supplemental compiler still omitted layout or AST.';continue;}
+    }else row.buildInfoMode='NATIVE_EXACT_BUILD_INFO';
     const targetDir=path.join(stage,'unit-'+i);await fs.mkdir(targetDir,{recursive:true});
-    await fs.writeFile(path.join(targetDir,'build-info.json'),match.bytes);
+    const validationBytes=row.buildInfoMode==='NATIVE_EXACT_BUILD_INFO'?match.bytes:Buffer.from(JSON.stringify(d));
+    row.validationBuildInfoSha256=sha(validationBytes);
+    await fs.writeFile(path.join(targetDir,'build-info.json'),validationBytes);
     try{
       // The official API consumes only exact retained compiler build info; do not rebuild,
       // invoke project scripts, guess references or bypass storage checks.
@@ -152,6 +198,8 @@ async function checkUpgrades(report,{build,projectRoot,auditScope,out,bundle}){
       const r=JSON.parse(await fs.readFile(resultFile,'utf8'));
       if(typeof r.ok!=='boolean'||!Number.isSafeInteger(r.numTotal)||!Number.isSafeInteger(r.numPassed)||r.numPassed<0||r.numTotal<r.numPassed)throw Error('Unexpected upgrade report format');
       row.numTotal=r.numTotal;row.numPassed=r.numPassed;
+      row.implementationSafety=r.numTotal===0?'NO_CANDIDATE':r.ok?'PASS':'HAS_DIAGNOSTICS';
+      row.storageComparison='NO_STORAGE_COMPATIBILITY_CLAIM_WITHOUT_BOUND_PREDECESSOR';
       row.report=r.report;
       row.status=r.numTotal===0?'NO_UPGRADEABLE_CONTRACTS_DETECTED':'COMPLETED';
       if(r.ok===false)report.detectors.push({unitId:u.unitId,kind:'UPGRADE_VALIDATION_REPORT',message:row.report,failedContractCount:r.numTotal-r.numPassed});
@@ -159,7 +207,7 @@ async function checkUpgrades(report,{build,projectRoot,auditScope,out,bundle}){
   }
   report.findingCount=report.detectors.length;
   report.componentStatus=report.units.every(u=>u.status==='NO_UPGRADEABLE_CONTRACTS_DETECTED')?'NOT_APPLICABLE':report.units.every(u=>['COMPLETED','NO_UPGRADEABLE_CONTRACTS_DETECTED'].includes(u.status))?'COMPLETED':'PARTIAL';
-  report.limitations.push('Only explicitly supported upgradeable contracts are validated. A missing prior implementation/reference never establishes storage compatibility. Native exact build info is required; unavailable units remain visible.');
+  report.limitations.push('Only explicitly supported upgradeable contracts are validated. A missing prior implementation/reference never establishes storage compatibility. Native or matched-output validation build info is required; unavailable units remain visible.');
 }
 export async function collectMaintenanceChecks({request,build,bundle,projectRoot,auditScope,out}){
   const context={request,build,bundle,projectRoot,auditScope,out};

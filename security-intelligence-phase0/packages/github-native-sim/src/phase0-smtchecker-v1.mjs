@@ -9,7 +9,7 @@ import { sourceIsInScope } from './phase0-audit-scope-v1.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const library = '/opt/phase0-solvers/z3/lib';
-const bounds = { totalMs: 105_000, perContractMs: 8_000, perQueryMs: 100 };
+const bounds = { totalMs: 165_000, perContractMs: 8_000, retryMs: 16_000, perQueryMs: 100 };
 const targets = ['assert','underflow','overflow','divByZero','popEmptyArray','outOfBounds','balance'];
 const solverOptions = { engine:'chc',solvers:['z3'],showProvedSafe:true,showUnproved:true,showUnsupported:true };
 const makeInput = (sources, settings, modelChecker) => ({
@@ -109,7 +109,16 @@ export async function collectSmtChecker({ request,build,bundle,projectRoot,audit
             const modelChecker={...solverOptions,targets,timeout:bounds.perQueryMs,contracts:{[file]:[name]},extCalls:'untrusted'};
             const input=makeInput(sources,settings,modelChecker);
             c.analysisInputSha256=digest(JSON.stringify(input));
-            const result=run(bin,input,Math.min(bounds.perContractMs,timeLeft()),solverLibrary);
+            const runAttempt=cap=>{
+              const began=Date.now(), limitMs=Math.min(cap,timeLeft());
+              const tried=run(bin,input,limitMs,solverLibrary);
+              c.attempts.push({limitMs,elapsedMs:Date.now()-began,status:tried.state,reason:tried.reason??null,
+                exitCode:tried.exitCode??null,signal:tried.signal??null});
+              return tried;
+            };
+            c.attempts=[];
+            let result=runAttempt(bounds.perContractMs);
+            if(result.state==='TIMED_OUT'&&timeLeft()>=1000)result=runAttempt(bounds.retryMs);
             c.exitCode=result.exitCode??null;c.signal=result.signal??null;
             if(result.state!=='OUTPUT'){c.status=result.state;c.reason=result.reason;continue;}
             c.diagnostics=result.diagnostics.map(d=>limitedDiagnostic(d,outcomeKind(d))).filter(d=>d.outcome!=='OTHER');

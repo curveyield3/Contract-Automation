@@ -1083,7 +1083,64 @@ async function main(){
   const observed=archiveHash.digest('hex');
   if(observed!==request.source.archiveSha256)throw new Error(`source archive SHA mismatch expected ${request.source.archiveSha256} observed ${observed}`);
   const extractionRoot=path.join(work,'archive'); const extraction=await withProgressStage('extract-verified-archive',()=>extractArchive(archiveAbs,extractionRoot));
-  const detected=await withProgressStage('detect-project-root',()=>detectProjectRoot(extractionRoot)); const cfg=await withProgressStage('detect-build-config',()=>detectBuildConfig(detected.absolute));
+  const detected=await withProgressStage('detect-project-root',()=>detectProjectRoot(extractionRoot));
+  const auditScope=await loadAuditScope(detected.absolute);
+  // Fourth scanner: independent, source-only remediation review. Do not send
+  // this report into Source Intelligence, formal jobs or automated reproduction.
+  // Run automatically for admitted defensive source reviews; no opt-in flag.
+  {
+    const reportDir=path.join(path.dirname(out),'semgrep-review');
+    const stage=path.join(out,'work','semgrep-source');
+    const rulesRevision='2e878a89ac7bba1f8435e8a68e3ecb7700096cd5';
+    const report={schemaVersion:'curveyield-semgrep-defensive-review-v1',backend:'semgrep',
+      version:'1.187.0',rulesRevision,source:request.source,authoritativeFinding:false,
+      status:'FAILED',inputMode:'EXACT_ADMITTED_SOURCE_BEFORE_COMPILE',sourceDigests:[],findingCount:null,nativeReport:null};
+    await fs.mkdir(reportDir,{recursive:true});
+    try{
+      await withProgressStage('semgrep-defensive-source-review',async()=>{
+        if(!String(request.source.repository).toLowerCase().startsWith('curveyield3/'))
+          throw Error('Semgrep review requires a CurveYield repository');
+        await fs.mkdir(stage,{recursive:true});
+        const selected=new Map();
+        // Source checks require the exact admitted ZIP, not a successful compiler build.
+        for(const name of (await walk(detected.absolute)).filter(p=>p.endsWith('.sol')&&sourceIsInScope(p,auditScope))){
+          safeRel(name,'Semgrep admitted source path');
+          const bytes=await fs.readFile(path.join(detected.absolute,...name.split('/')));
+          const digest=sha256(bytes);
+          selected.set(name,digest);
+          const target=path.join(stage,...name.split('/'));
+          await fs.mkdir(path.dirname(target),{recursive:true});
+          await fs.writeFile(target,bytes);
+          report.sourceDigests.push({sourceName:name,sha256:digest});
+        }
+        report.sourceDigests.sort((a,b)=>a.sourceName.localeCompare(b.sourceName));
+        if(!selected.size){report.status='NOT_APPLICABLE';report.reason='NO_IN_SCOPE_ADMITTED_SOLIDITY_FILES';report.findingCount=0;return;}
+        const raw=await runProcess({command:'semgrep',args:['scan','--config',
+          '/opt/semgrep-rules/solidity/security','--metrics=off','--disable-version-check',
+          '--no-git-ignore','--strict','--json','.'],cwd:stage,timeoutMs:120000,
+          env:{...process.env,HOME:'/tmp',XDG_CACHE_HOME:'/tmp',CI:'true',SEMGREP_SEND_METRICS:'off'}});
+        report.exitCode=raw.exitCode;
+        report.timedOut=raw.timedOut===true;
+        const parsed=(()=>{try{return JSON.parse(raw.stdout)}catch{return null}})();
+        report.nativeReport=parsed;
+        if(raw.exitCode!==0||report.timedOut||!Array.isArray(parsed?.results)||
+            !Array.isArray(parsed?.errors)||parsed.errors.length)
+          throw Error('Semgrep incomplete: '+String(raw.stderr??'').slice(-1800));
+        const scanned=new Set((parsed.paths?.scanned??[]).map(x=>String(x).startsWith('./')?String(x).slice(2):String(x)));
+        report.scannedSourceCount=[...selected.keys()].filter(x=>scanned.has(x)).length;
+        if(report.scannedSourceCount!==selected.size)
+          throw Error('Semgrep source coverage incomplete: '+report.scannedSourceCount+'/'+selected.size);
+        report.findingCount=parsed.results.length;
+        report.status='COMPLETED';
+      });
+    }catch(error){
+      report.error=String(error?.message??error);
+      console.error('Semgrep independent review incomplete: '+report.error);
+    }finally{
+      await fs.writeFile(path.join(reportDir,'SEMGREP_v1.json'),JSON.stringify(report,null,2)+'\n');
+    }
+  }
+  const cfg=await withProgressStage('detect-build-config',()=>detectBuildConfig(detected.absolute));
   // Foundry's pinned source pragma is authoritative for the Vyper compiler.
   // Request it explicitly so the mixed-language build and retained artifacts
   // include staking bytecode; never infer from unrelated archive copies.
@@ -1099,8 +1156,6 @@ async function main(){
   const vyperVersion=[...vyperVersions][0]??null;
   const requestedCompilers=[...(cfg.compilerVersions??[cfg.compilerVersion]).map(version=>({language:'solidity',version})),
     ...(vyperVersion?[{language:'vyper',version:vyperVersion}]:[])];
-  const auditScope=await loadAuditScope(detected.absolute);
-
   const pseudo={
     requestId:request.requestId,requestDigest:request.requestDigest??sha256(Buffer.from(JSON.stringify(request))),
     campaignId:request.campaignId,campaignGenerationId:request.campaignGenerationId,assignmentId:'phase0-intelligence',phaseId:'phase-0',profileId:'github-native-compile-v2',
@@ -1162,76 +1217,6 @@ async function main(){
       completedCount:0,failedCount:null,findingCount:0,detectors:[],contractResults:[],
       limitations:[detail],requiredSemanticReview:true};
     console.error('Mythril symbolic analysis incomplete: '+detail);
-  }
-  // Fourth scanner: independent, source-only remediation review. Do not send
-  // this report into Source Intelligence, formal jobs or automated reproduction.
-  // Run automatically for admitted defensive source reviews; no opt-in flag.
-  {
-    const reportDir=path.join(path.dirname(out),'semgrep-review');
-    const stage=path.join(out,'work','semgrep-source');
-    const rulesRevision='2e878a89ac7bba1f8435e8a68e3ecb7700096cd5';
-    const report={schemaVersion:'curveyield-semgrep-defensive-review-v1',backend:'semgrep',
-      version:'1.187.0',rulesRevision,source:request.source,authoritativeFinding:false,
-      status:'FAILED',sourceDigests:[],findingCount:null,nativeReport:null};
-    await fs.mkdir(reportDir,{recursive:true});
-    try{
-      await withProgressStage('semgrep-defensive-source-review',async()=>{
-        if(!String(request.source.repository).toLowerCase().startsWith('curveyield3/'))
-          throw Error('Semgrep review requires a CurveYield repository');
-        await fs.mkdir(stage,{recursive:true});
-        const units=Array.isArray(build.compilationUnits)&&build.compilationUnits.length
-          ?build.compilationUnits:[build];
-        const selected=new Map();
-        for(const unit of units){
-          const names=[...new Set([...Object.keys(unit.sourceContents??{}),
-            ...Object.keys(unit.sourceAsts??{}),
-            ...(unit.artifacts??[]).map(a=>a?.sourceName).filter(Boolean)])];
-          for(const originalName of names){
-            if(typeof originalName!=='string'||!originalName.endsWith('.sol')||
-              !sourceIsInScope(originalName,auditScope))continue;
-            const name=originalName.startsWith('./')?originalName.slice(2):originalName;
-            safeRel(name,'Semgrep source unit');
-            const bytes=typeof unit.sourceContents?.[originalName]==='string'
-              ?Buffer.from(unit.sourceContents[originalName],'utf8')
-              :await fs.readFile(await resolveCompiledSourceFile(detected.absolute,originalName));
-            const digest=sha256(bytes);
-            if(selected.has(name)){
-              if(selected.get(name)!==digest)throw Error('Conflicting compiler source content: '+name);
-              continue;
-            }
-            selected.set(name,digest);
-            const target=path.join(stage,...name.split('/'));
-            await fs.mkdir(path.dirname(target),{recursive:true});
-            await fs.writeFile(target,bytes);
-            report.sourceDigests.push({sourceName:name,sha256:digest});
-          }
-        }
-        report.sourceDigests.sort((a,b)=>a.sourceName.localeCompare(b.sourceName));
-        if(!selected.size){report.status='NOT_APPLICABLE';report.findingCount=0;return;}
-        const raw=await runProcess({command:'semgrep',args:['scan','--config',
-          '/opt/semgrep-rules/solidity/security','--metrics=off','--disable-version-check',
-          '--no-git-ignore','--strict','--json','.'],cwd:stage,timeoutMs:300000,
-          env:{...process.env,HOME:'/tmp',XDG_CACHE_HOME:'/tmp',CI:'true',SEMGREP_SEND_METRICS:'off'}});
-        report.exitCode=raw.exitCode;
-        report.timedOut=raw.timedOut===true;
-        const parsed=(()=>{try{return JSON.parse(raw.stdout)}catch{return null}})();
-        report.nativeReport=parsed;
-        if(raw.exitCode!==0||report.timedOut||!Array.isArray(parsed?.results)||
-            !Array.isArray(parsed?.errors)||parsed.errors.length)
-          throw Error('Semgrep incomplete: '+String(raw.stderr??'').slice(-1800));
-        const scanned=new Set((parsed.paths?.scanned??[]).map(x=>String(x).startsWith('./')?String(x).slice(2):String(x)));
-        report.scannedSourceCount=[...selected.keys()].filter(x=>scanned.has(x)).length;
-        if(report.scannedSourceCount!==selected.size)
-          throw Error('Semgrep source coverage incomplete: '+report.scannedSourceCount+'/'+selected.size);
-        report.findingCount=parsed.results.length;
-        report.status='COMPLETED';
-      });
-    }catch(error){
-      report.error=String(error?.message??error);
-      console.error('Semgrep independent review incomplete: '+report.error);
-    }finally{
-      await fs.writeFile(path.join(reportDir,'SEMGREP_v1.json'),JSON.stringify(report,null,2)+'\n');
-    }
   }
   try {
     await withProgressStage('solidity-smtchecker-required',()=>collectSmtChecker({request,build,
