@@ -20,6 +20,7 @@ jobs:
       LEASE_MERCHANT_COMPILE: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-merchant-compile]') }}
       LEASE_MERCHANT_COMPONENT: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-merchant-component]') }}
       LEASE_HOLDER_ONLY: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-holder-only]') }}
+      LEASE_FUNDED_ONLY: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-funded-only]') }}
       LEASE_GAS: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[sdFXN-lease-gas]') }}
     steps:
       - name: Initialize local paths
@@ -45,7 +46,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/sdfxn-deps" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund ethers@6.15.0 solc@0.8.28
           curl --fail --silent --show-error --location --retry 3 --max-time 60 'https://raw.githubusercontent.com/curveyield3/Smart-Contracts/28748d66691b6b5df74d2e52bd7c476b1b1b8723/VAULTS/sdFXN/sdFXN_OnlyBoost_standard_v3.json' -o "$RUNNER_TEMP/sdfxn-input.json"
           echo "1e4a57eb9bdf13b724423cead1aa331c08f7477fda47de8d3929a930c729c0c7  $RUNNER_TEMP/sdfxn-input.json" | sha256sum -c -
-          if [ "$LEASE_MERCHANT_COMPONENT" = "true" ]; then
+          if [ "$LEASE_MERCHANT_COMPONENT" = "true" ] && [ "$LEASE_FUNDED_ONLY" != "true" ]; then
             node github-native-sim/sdfxn-interactive-fork/run.cjs compile-merchant-component
             exit 0
           fi
@@ -101,7 +102,8 @@ jobs:
             if [ "$LEASE_MERCHANT_COMPONENT" = "true" ]; then
               mode=merchant-component
               if [ "$LEASE_HOLDER_ONLY" = "true" ]; then mode=holder-component; fi
-              timeout 180 node github-native-sim/sdfxn-interactive-fork/run.cjs "$mode"
+              if [ "$LEASE_FUNDED_ONLY" = "true" ]; then mode=funded-component; fi
+              timeout 240 node github-native-sim/sdfxn-interactive-fork/run.cjs "$mode"
             else
               node github-native-sim/sdfxn-interactive-fork/run.cjs lease-gas
             fi
@@ -115,14 +117,15 @@ jobs:
           name: sdfxn-lease-gas-${{ github.run_id }}
           path: ${{ runner.temp }}/sdfxn-lease-gas.json
           if-no-files-found: error
-      - name: Publish sampled-accounting component evidence
-        if: env.LEASE_MERCHANT_COMPONENT == 'true'
+      - name: Publish merchant component evidence
+        if: always() && env.LEASE_MERCHANT_COMPONENT == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: sdfxn-merchant-component-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/sdfxn-merchant-component.json
             ${{ runner.temp }}/sdfxn-holder-component.json
+            ${{ runner.temp }}/sdfxn-funded-component.json
           if-no-files-found: error
       - name: Open restricted wallet RPC tunnel
         if: env.LEASE_GAS != 'true' && env.LEASE_MERCHANT_COMPILE != 'true' && env.LEASE_MERCHANT_COMPONENT != 'true'

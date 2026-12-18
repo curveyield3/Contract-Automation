@@ -37,8 +37,13 @@ async function tx(label,p){const t=await p,r=await t.wait();eq(r.status,1);recor
 async function deploy(n,s,args=[]){const a=artifact(n),c=await new E.ContractFactory(a.abi,'0x'+a.evm.bytecode.object,s).deploy(...args);await tx('deploy '+n,Promise.resolve(c.deploymentTransaction()));return c}
 async function imp(a){eq(await rpc('eth_chainId'),'0x7a69');await rpc('anvil_impersonateAccount',[a]);await rpc('anvil_setBalance',[a,E.toQuantity(E.parseEther('100'))]);return new E.JsonRpcSigner(P,a)}
 async function verifyFork(){eq(await rpc('eth_chainId'),'0x7a69');const n=await rpc('anvil_nodeInfo');assert(n.forkConfig||n.fork_config,'not a fork');return n}
-async function setup(){
+async function setup(funded=false){
  await verifyFork();build=out();
+ if(funded){
+  const block=await P.getBlock(26599198);
+  eq(block.hash,process.env.FORK_HASH);
+  eq(block.hash,'0x115e0ab0a794b518f815dba91b4a11c82c9bd3408c187cbb8e93900ac6571ba6');
+ }
  const owner=await P.getSigner(0),o=await owner.getAddress(), fee=await (await P.getSigner(2)).getAddress();
  const locker=new E.Contract(A.locker,['function governance() view returns(address)'],P),voter=new E.Contract(A.voter,['function governance() view returns(address)'],P);
  eq(await locker.governance(),A.voter);eq(await voter.governance(),A.safe);
@@ -59,6 +64,7 @@ async function setup(){
  const pids={'fxusd-stability':36,'eth-fxn':6,'fxn-cvxfxn':7,'fxn-sdfxn':8,'gho-fxusd':14,'usdc-fxusd':32,'usdn-fxusd':39,'reusd-fxusd':38,'fxsave-scrvusd':40,'msusd-fxusd':41,'stable-avengers':42,'dola-fxsave':43,'usdnr-fxusd':44,'ousd-fxusd':45};
  const manifest={chainId:31337,controller:pcA,pools:{}},failures=[];
  for(const [id,[g,t]] of Object.entries(pairs)){
+  if(funded&&id!=='fxn-sdfxn')continue;
   const snap=await rpc('evm_snapshot');
   try{
    const gauge=new E.Contract(g,GAUGE,P);eq(await gauge.stakingToken(),t);eq(await gauge.governanceToken(),A.fxn);eq(await gauge.controller(),A.controller);assert(await gauge.isActive());
@@ -76,6 +82,7 @@ async function setup(){
    manifest.pools[id]={gauge:g,asset:t,vault:v,sidecar:side,rewardReceiver:r,pid:match?.pid??null};record('registered',{id,...manifest.pools[id]});
   }catch(e){assert(await rpc('evm_revert',[snap]));failures.push({id,error:safeErr(e)});record('unavailable',{id,error:safeErr(e)})}
  }
+ if(funded)return fundedVaultCycle(manifest.pools['fxn-sdfxn'],failures);
  // Synthetic balances only on this fork. Discover the precise balance storage key,
  // prove it changes only the requested balance, and restore unsuccessful probes.
  async function fund(token,amount){
@@ -106,6 +113,77 @@ async function setup(){
  const report={version:'v1',chainId:31337,sourceChainId:1,account:USER,manifest,failures,funding,fundFailures,ethWei:(await P.getBalance(USER)).toString(),forkBlock:process.env.FORK_BLOCK,syntheticFunding:true};
  fs.writeFileSync(process.env.SESSION_FILE,json(report));record('setup complete',{vaults:Object.keys(manifest.pools).length,funded:funding.length,failures,fundFailures});
  assert(Object.keys(manifest.pools).length>0,'No vault deployed');
+}
+
+async function fundedVaultCycle(m,failures){
+ const report={scope:'Pinned Ethereum fork: actual FXN transfer, native sdFXN mint, Curve LP, registered RewardVault deposit and complete user exit. No synthetic token balances or live writes. Merchant lease not covered.',pin:Number(process.env.FORK_BLOCK),hash:process.env.FORK_HASH,pool:m||null,registrationFailures:failures,actions:[]};
+ const dst=process.env.RUNNER_TEMP+'/sdfxn-funded-component.json';
+ const save=()=>fs.writeFileSync(dst,json(report));
+ save();
+ try{
+  assert(m,'FXN/sdFXN vault registration failed');
+  const user=await P.getSigner(1),who=await user.getAddress();
+  const donor='0xabc6a4e345801cb5f57629e79cd5eb2e9e514e98';
+  const pair=new E.Contract(m.asset,[...ERC,'function coins(uint256) view returns(address)','function calc_token_amount(uint256[2],bool) view returns(uint256)','function add_liquidity(uint256[2],uint256,address) returns(uint256)','function allowance(address,address) view returns(uint256)'],user);
+  const coins=[await pair.coins(0),await pair.coins(1)];
+  const fxnIndex=coins.findIndex(x=>x.toLowerCase()===A.fxn);
+  assert(fxnIndex>=0);
+  const sdIndex=1-fxnIndex;
+  const abi=[...ERC,'function allowance(address,address) view returns(uint256)'];
+  const fxn=new E.Contract(A.fxn,abi,user),sd=new E.Contract(coins[sdIndex],abi,user);
+  const deps='0x7995192bE61EA0B28ce14183DDA51eDF78F1c7AB';
+  const depositor=new E.Contract(deps,['function deposit(uint256,bool,bool,address)'],user);
+  const vault=ctr('RewardVault',m.vault,user);
+  eq(await vault.asset(),m.asset);
+  const g=new E.Contract(m.gauge,GAUGE,user);
+  const side=m.sidecar&&m.sidecar!==Z?ctr('FXNConvexSidecar',m.sidecar):null;
+  const proxy=side?await side.stakingProxy():Z;
+  const state=async()=>({userFxn:await fxn.balanceOf(who),donorFxn:await fxn.balanceOf(donor),userSdFxn:await sd.balanceOf(who),
+   userLP:await pair.balanceOf(who),lpSupply:await pair.totalSupply(),userShares:await vault.balanceOf(who),shareSupply:await vault.totalSupply(),
+   totalAssets:await vault.totalAssets(),vaultLP:await pair.balanceOf(m.vault),holderGauge:await g.balanceOf(A.locker),
+   sidecarGauge:proxy===Z?0n:await g.balanceOf(proxy),sidecarLP:m.sidecar===Z?0n:await pair.balanceOf(m.sidecar),
+   depositorAllowance:await fxn.allowance(who,deps),pairFxnAllowance:await fxn.allowance(who,m.asset),
+   pairSdFxnAllowance:await sd.allowance(who,m.asset),vaultAllowance:await pair.allowance(who,m.vault)});
+  const step=async(label,submit,check)=>{
+    const before=await state(),receipt=await tx(label,submit()),after=await state();
+    report.actions.push({label,before,after,hash:receipt.hash,block:receipt.blockNumber,gas:receipt.gasUsed,logs:receipt.logs.map(x=>({address:x.address,data:x.data,topics:x.topics}))});
+    save();check?.(before,after);
+    return after;
+  };
+  const qty=E.parseEther('20'),half=qty/2n;
+  const donorSigner=await imp(donor);
+  try{await step('Transfer existing FXN to fixture user',()=>fxn.connect(donorSigner).transfer(who,qty),(a,b)=>{
+    eq(b.userFxn-a.userFxn,qty);eq(a.donorFxn-b.donorFxn,qty);
+  });}finally{await rpc('anvil_stopImpersonatingAccount',[donor]);}
+  await step('Approve actual Stake DAO depositor',()=>fxn.approve(deps,half),(a,b)=>eq(b.depositorAllowance,half));
+  const beforeMint=await sd.balanceOf(who);
+  const minted=await step('Mint liquid sdFXN in Stake DAO depositor',()=>depositor.deposit(half,false,false,who),(a,b)=>{
+    eq(a.userFxn-b.userFxn,half);assert(b.userSdFxn>a.userSdFxn);
+  });
+  const sdUse=minted.userSdFxn-beforeMint,amounts=[];
+  amounts[fxnIndex]=half;amounts[sdIndex]=sdUse;
+  await step('Approve FXN to Curve pool',()=>fxn.approve(m.asset,half),(a,b)=>eq(b.pairFxnAllowance,half));
+  await step('Approve sdFXN to Curve pool',()=>sd.approve(m.asset,sdUse),(a,b)=>eq(b.pairSdFxnAllowance,sdUse));
+  const quoted=await pair.calc_token_amount(amounts,true);
+  const minimum=quoted*99n/100n;assert(minimum>0n);
+  let lp;
+  await step('Mint real Curve LP',()=>pair.add_liquidity(amounts,minimum,who),(a,b)=>{
+    lp=b.userLP-a.userLP;assert(lp>=minimum);eq(a.userFxn-b.userFxn,half);eq(a.userSdFxn-b.userSdFxn,sdUse);
+  });
+  await step('Approve LP to registered RewardVault',()=>pair.approve(m.vault,lp),(a,b)=>eq(b.vaultAllowance,lp));
+  const beforeDeposit=await state();
+  let shares;
+  await step('Deposit LP into registered RewardVault',()=>vault.deposit(lp,who),(a,b)=>{
+    shares=b.userShares-a.userShares;assert(shares>0n);eq(a.userLP-b.userLP,lp);eq(b.totalAssets-a.totalAssets,lp);
+    eq(b.holderGauge+b.sidecarGauge+b.sidecarLP+b.vaultLP-a.holderGauge-a.sidecarGauge-a.sidecarLP-a.vaultLP,lp);
+  });
+  await step('Redeem all newly minted RewardVault shares',()=>vault.redeem(shares,who,who),(a,b)=>{
+    eq(b.userShares,beforeDeposit.userShares);eq(b.userLP,beforeDeposit.userLP);eq(b.totalAssets,beforeDeposit.totalAssets);
+    eq(b.holderGauge,beforeDeposit.holderGauge);eq(b.sidecarGauge,beforeDeposit.sidecarGauge);
+    eq(b.sidecarLP,beforeDeposit.sidecarLP);eq(b.vaultLP,beforeDeposit.vaultLP);
+  });
+  report.passed=true;save();record('FUNDED_VAULT_RESULT',{actions:report.actions.length,pin:report.pin,lp,shares});
+ }catch(e){report.error=safeErr(e);save();throw e;}
 }
 const READ=new Set(['eth_chainId','net_version','web3_clientVersion','eth_blockNumber','eth_getBalance','eth_getCode','eth_getStorageAt','eth_getTransactionCount','eth_call','eth_estimateGas','eth_gasPrice','eth_maxPriorityFeePerGas','eth_feeHistory','eth_getBlockByNumber','eth_getBlockByHash','eth_getTransactionByHash','eth_getTransactionReceipt','eth_getLogs','eth_getBlockTransactionCountByNumber','eth_getBlockTransactionCountByHash','eth_getTransactionByBlockNumberAndIndex','eth_getTransactionByBlockHashAndIndex','eth_syncing','eth_getProof','eth_createAccessList']);
 async function gateway(){
@@ -638,4 +716,4 @@ async function leaseGas(){
  fs.writeFileSync(process.env.RUNNER_TEMP+'/sdfxn-lease-gas.json',json(report));record('LEASE_GAS_RESULT',report);
 }
 
-(process.argv[2]==='setup'?setup():process.argv[2]==='serve'?gateway():process.argv[2]==='compile-lease'?compileLease():process.argv[2]==='compile-merchant'?compileLease(true):process.argv[2]==='compile-merchant-component'?compileLease(true,true):process.argv[2]==='merchant-component'?sampledAccounting():process.argv[2]==='holder-component'?holderComponent():process.argv[2]==='lease-gas'?leaseGas():Promise.reject(Error('Unknown mode'))).catch(e=>{console.error(safeErr(e));process.exitCode=1});
+(process.argv[2]==='setup'?setup():process.argv[2]==='funded-component'?setup(true):process.argv[2]==='serve'?gateway():process.argv[2]==='compile-lease'?compileLease():process.argv[2]==='compile-merchant'?compileLease(true):process.argv[2]==='compile-merchant-component'?compileLease(true,true):process.argv[2]==='merchant-component'?sampledAccounting():process.argv[2]==='holder-component'?holderComponent():process.argv[2]==='lease-gas'?leaseGas():Promise.reject(Error('Unknown mode'))).catch(e=>{console.error(safeErr(e));process.exitCode=1});
