@@ -178,11 +178,22 @@ async function fundedVaultCycle(m,failures,custody=false){
     shares=b.userShares-a.userShares;assert(shares>0n);eq(a.userLP-b.userLP,lp);eq(b.totalAssets-a.totalAssets,lp);
     eq(b.holderGauge+b.sidecarGauge+b.sidecarLP+b.vaultLP-a.holderGauge-a.sidecarGauge-a.sidecarLP-a.vaultLP,lp);
   });
-  await step('Redeem all newly minted RewardVault shares',()=>vault.redeem(shares,who,who),(a,b)=>{
+  const redeemPreview=await vault.redeem.staticCall(shares,who,who);
+  eq(redeemPreview,lp);
+  const redeemEstimate=await vault.redeem.estimateGas(shares,who,who);
+  try {
+  await step('Redeem all newly minted RewardVault shares',()=>vault.redeem(shares,who,who,{gasLimit:redeemEstimate*2n}),(a,b)=>{
     eq(b.userShares,beforeDeposit.userShares);eq(b.userLP,beforeDeposit.userLP);eq(b.totalAssets,beforeDeposit.totalAssets);
     eq(b.holderGauge,beforeDeposit.holderGauge);eq(b.sidecarGauge,beforeDeposit.sidecarGauge);
     eq(b.sidecarLP,beforeDeposit.sidecarLP);eq(b.vaultLP,beforeDeposit.vaultLP);
   });
+  } catch(error) {
+    let diagnostic=null;
+    try{ await vault.redeem.staticCall(shares,who,who); }
+    catch(cause){diagnostic={code:cause.code,reason:cause.reason,data:cause.data,message:safeErr(cause)};}
+    report.redeemFailure={gasEstimate:redeemEstimate,gasUsed:error.receipt?.gasUsed??null,hash:error.receipt?.hash??null,diagnostic,state:await state()};
+    record('REDEEM_FAILED',report.redeemFailure);save();throw error;
+  }
   report.passed=true;save();record('FUNDED_VAULT_RESULT',{actions:report.actions.length,pin:report.pin,lp,shares});
  }catch(e){report.error=safeErr(e);save();throw e;}
 }
