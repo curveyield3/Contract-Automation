@@ -124,7 +124,7 @@ jobs:
         run: mv "$RUNNER_TEMP/private-input" .preflight-input
       - name: Create writable output for sandboxed collection
         run: mkdir -p .preflight-output
-      - name: Run copied compiler, Source Intelligence, inventory, Slither, Wake, Mythril, Semgrep and independent maintenance checks in network-isolated sandbox
+      - name: Run copied compiler, Source Intelligence, inventory, Slither, Wake, Mythril, Semgrep, SMTChecker and maintenance checks in network-isolated sandbox
         shell: bash
         run: |
           set -euo pipefail
@@ -163,6 +163,11 @@ jobs:
         run: |
           set -euo pipefail
           test -s .preflight-output/evidence/PREFLIGHT_MANIFEST_v1.json
+          # Preserve partial runs, but require coverage status for every configured tool.
+          jq -e '.detectorCoverage as $c |
+            ["slither","wake","mythril","semgrep","solhint","compilerAdvisories","openzeppelinUpgrades","sbom","smtchecker"] |
+            all(. as $k | ($c[$k].status | type=="string"))' \
+            .preflight-output/evidence/PREFLIGHT_MANIFEST_v1.json >/dev/null
           # Wake must produce a real native evidence artifact, including explicit
           # zero-Solidity non-applicability; absence is never an all-clear.
           test -s .preflight-output/evidence/WAKE_v1.json

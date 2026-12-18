@@ -16,6 +16,7 @@ import { buildExecutionArtifactBundleV2 } from './phase0-execution-input-v2.mjs'
 import { compileWithPrivateCacheV1 } from './phase0-private-build-cache-v1.mjs';
 import { loadAuditScope, sourceIsInScope } from './phase0-audit-scope-v1.mjs';
 import { collectMaintenanceChecks } from './phase0-maintenance-checks-v1.mjs';
+import { collectSmtChecker } from './phase0-smtchecker-v1.mjs';
 
 // The outer workflow owns the hard wall-clock timeout. This helper reports
 // per-stage progress without changing compilation or evidence semantics.
@@ -1232,6 +1233,10 @@ async function main(){
       await fs.writeFile(path.join(reportDir,'SEMGREP_v1.json'),JSON.stringify(report,null,2)+'\n');
     }
   }
+  try {
+    await withProgressStage('solidity-smtchecker-required',()=>collectSmtChecker({request,build,
+      bundle:executionBuildArtifacts,projectRoot:detected.absolute,auditScope,out}));
+  }catch(error){console.error('Required SMTChecker evidence not written: '+String(error?.message??error));}
   const sbom=await withProgressStage('generate-sbom',()=>generateBuildSbomV1({projectRoot:detected.absolute,request:pseudo,build,admittedInventory}));
   const sourceIntelligence=await withProgressStage('generate-source-intelligence',()=>generateSourceIntelligenceTechnicalBundleV1({projectRoot:detected.absolute,request:pseudo,build,analysis:{slither,wake,mythril},admittedInventory,sharedSbom:sbom}));
   await writeReviewInventoryOutputsV1({outputDir:out,projectRoot:detected.absolute,build,request,slither,admittedInventory,policy:process.env.ADR_DETECTION_POLICY||null,reviewPolicy:process.env.ADR_DETECTION_REVIEW_POLICY||null});

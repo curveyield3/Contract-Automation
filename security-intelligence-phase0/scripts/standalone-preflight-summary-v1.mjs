@@ -12,6 +12,9 @@ const source=read(path.join(dir,'SOURCE_INTELLIGENCE_AUTOMATED_v1.json'));
 const slither=read(path.join(dir,'SLITHER_v1.json'));
 const wake=read(path.join(dir,'WAKE_v1.json'));
 const mythril=read(path.join(dir,'MYTHRIL_v1.json'));
+const smt=read(path.join(dir,'SMTCHECKER_v1.json'));
+const semgrep=read(path.join(path.dirname(dir),'semgrep-review','SEMGREP_v1.json'));
+const sbom=read(path.join(dir,'SBOM_v1.json'));
 const mythrilComplete=mythril?.componentStatus==='COMPLETED' && mythril?.eligibleCount>0 &&
   Array.isArray(mythril?.contractResults) && mythril.contractResults.filter(r=>r.status==='COMPLETED').length===mythril.eligibleCount &&
   mythril.failedCount===0;
@@ -60,9 +63,33 @@ for(const [engine,file] of [['compilerBugs','SOLIDITY_COMPILER_BUGS_v1.json'],['
   maintenance[engine]={file,componentStatus,findingCount:r&&bound&&sourceMatches?r.findingCount??null:null,version:r?.version??null};
   if(!['COMPLETED','NOT_APPLICABLE'].includes(componentStatus))warn('MAINTENANCE_CHECK_INCOMPLETE',file,'Source-bound COMPLETED or NOT_APPLICABLE',componentStatus,'Inspect independent report and its coverage limitations');
 }
+const sourceBound=r=>sourceMatches&&r?.source?.repository===request?.source?.repository&&
+ r?.source?.commit===request?.source?.commit&&r?.source?.archiveSha256===actual;
+const smtBound=sourceBound(smt)&&smt?.requiredByDefault===true&&
+ smt?.reviewSourceIdentity?.requestId===request?.requestId&&
+ smt?.reviewSourceIdentity?.buildConfigurationDigestSha256===build?.build?.buildConfigurationDigestSha256&&Array.isArray(smt?.unitResults);
+const smtStatus=smtBound?smt.componentStatus:'UNVERIFIED_OR_MISSING';
+const semgrepStatus=sourceBound(semgrep)?semgrep.status:'UNVERIFIED_OR_MISSING';
+const sbomStatus=sourceBound(sbom)&&Array.isArray(sbom?.sourceFiles)?'COMPLETED':'UNVERIFIED_OR_MISSING';
+function reportCoverage(status, artifact, count, detail) {
+ return {status:status??'UNVERIFIED_OR_MISSING',artifact,count:count??null,reason:detail??null};
+}
+const coverage={
+ slither:reportCoverage(slither?.componentStatus,'SLITHER_v1.json',slither?.componentStatus==='COMPLETED'?slither.findingCount:null,slither?.componentStatus==='COMPLETED'?null:slither?.limitations?.[0]??'Native Slither result incomplete or absent.'),
+ wake:reportCoverage(wake?.componentStatus,'WAKE_v1.json',wakeComplete?wake?.findingCount:null,wakeComplete?null:wake?.unitResults?.[0]?.unsupportedReason??'See Wake unit coverage or missing report.'),
+ mythril:reportCoverage(mythril?.componentStatus,'MYTHRIL_v1.json',mythrilComplete?mythril?.findingCount:null,mythrilComplete?null:mythril?.contractResults?.find(x=>x.status==='UNSUPPORTED_EVM_TARGET')?.reason??'See runtime eligibility or missing report.'),
+ semgrep:reportCoverage(semgrepStatus,'semgrep-review/SEMGREP_v1.json',semgrepStatus==='COMPLETED'?semgrep?.findingCount:null,semgrepStatus==='COMPLETED'?null:semgrep?.error??'No source-bound Semgrep completion; check eligible file inventory.'),
+ solhint:reportCoverage(maintenance.solhint.componentStatus,maintenance.solhint.file,maintenance.solhint.findingCount,maintenance.solhint.componentStatus==='COMPLETED'?null:'Check admitted-source lint report and its diagnostics.'),
+ compilerAdvisories:reportCoverage(maintenance.compilerBugs.componentStatus,maintenance.compilerBugs.file,maintenance.compilerBugs.findingCount,'Version matches, not proved applicability.'),
+ openzeppelinUpgrades:reportCoverage(maintenance.openzeppelinUpgrades.componentStatus,maintenance.openzeppelinUpgrades.file,maintenance.openzeppelinUpgrades.findingCount,maintenance.openzeppelinUpgrades.componentStatus==='COMPLETED'?null:'See candidate layout comparisons and missing predecessor/input evidence.'),
+ sbom:reportCoverage(sbomStatus,'SBOM_v1.json',null,'Inventory, not a detector.'),
+ smtchecker:reportCoverage(smtStatus,'SMTCHECKER_v1.json',smtBound?smt.findingCount:null,smtStatus==='COMPLETED'?null:smt?.error??'See version-pinned solver canary and per-contract outcomes; no proof inferred from a skip.')
+};
+for(const [name,row] of Object.entries({smtchecker:coverage.smtchecker,semgrep:coverage.semgrep,sbom:coverage.sbom}))
+ if(!['COMPLETED','NOT_APPLICABLE'].includes(row.status))warn('DETECTOR_COVERAGE_LIMITATION',row.artifact,'Source-bound completed attempt or explicit ineligibility',row.status,name+': '+row.reason);
 const nativeReady=sourceMatches&&source&&build?.build?.status==='completed'&&slither?.componentStatus==='COMPLETED'&&
   (wakeComplete||wakeNotApplicable||wakeUnsupported)&&(mythrilComplete||mythrilNotApplicable||mythrilUnsupported);
-const status=!sourceMatches?'INCOMPLETE':!nativeReady?'PARTIAL':(wakeUnsupported||mythrilUnsupported||Object.values(maintenance).some(x=>!['COMPLETED','NOT_APPLICABLE'].includes(x.componentStatus)))?'COLLECTED_WITH_ANALYZER_LIMITATION':'COLLECTED';
+const status=!sourceMatches?'INCOMPLETE':!nativeReady?'PARTIAL':(Object.values(coverage).some(x=>!['COMPLETED','NOT_APPLICABLE'].includes(x.status)))?'COLLECTED_WITH_ANALYZER_LIMITATION':'COLLECTED';
 // Correlation is derived evidence; its failure must not change native collection status.
 let correlation=null;
 try{
@@ -75,9 +102,10 @@ try{
 }
 const names=fs.readdirSync(dir).filter(x=>x.endsWith('.json')&&x!=='PREFLIGHT_MANIFEST_v1.json').sort();
 const files=names.map(name=>{const raw=fs.readFileSync(path.join(dir,name));return {name,bytes:raw.length,sha256:crypto.createHash('sha256').update(raw).digest('hex')};});
-const manifest={schemaVersion:'curveyield-security-clean-preflight-v1',status,notSecurityVerdict:true,sourceAdmissionVerified:sourceMatches,sourceOnly:build?.build?.status!=='completed',source:{repository:request?.source?.repository??null,commit:request?.source?.commit??null,archivePath:request?.source?.archivePath??null,expectedSha256:expected,observedSha256:actual},buildStatus:build?.build?.status??null,slitherStatus:slither?.componentStatus??slither?.status??null,wakeStatus:wake?.componentStatus??wake?.status??null,wakeSolidityUnitCount:wake?.solidityUnitCount??null,wakeFindingCount:wake?.findingCount??null,mythrilStatus:mythril?.componentStatus??mythril?.status??null,mythrilEligibleCount:mythril?.eligibleCount??null,mythrilCompletedCount:mythril?.completedCount??null,mythrilUnsupportedCount:mythril?.unsupportedCount??0,mythrilFindingCount:mythril?.findingCount??null,maintenance,correlation,warnings,files};
+if(semgrep){const raw=fs.readFileSync(path.join(path.dirname(dir),'semgrep-review','SEMGREP_v1.json'));files.push({name:'semgrep-review/SEMGREP_v1.json',bytes:raw.length,sha256:crypto.createHash('sha256').update(raw).digest('hex')});}
+const manifest={schemaVersion:'curveyield-security-clean-preflight-v1',status,notSecurityVerdict:true,sourceAdmissionVerified:sourceMatches,sourceOnly:build?.build?.status!=='completed',source:{repository:request?.source?.repository??null,commit:request?.source?.commit??null,archivePath:request?.source?.archivePath??null,expectedSha256:expected,observedSha256:actual},buildStatus:build?.build?.status??null,slitherStatus:slither?.componentStatus??slither?.status??null,wakeStatus:wake?.componentStatus??wake?.status??null,wakeSolidityUnitCount:wake?.solidityUnitCount??null,wakeFindingCount:wake?.findingCount??null,mythrilStatus:mythril?.componentStatus??mythril?.status??null,mythrilEligibleCount:mythril?.eligibleCount??null,mythrilCompletedCount:mythril?.completedCount??null,mythrilUnsupportedCount:mythril?.unsupportedCount??0,mythrilFindingCount:mythril?.findingCount??null,maintenance,detectorCoverage:coverage,correlation,warnings,files};
 fs.writeFileSync(path.join(dir,'PREFLIGHT_MANIFEST_v1.json'),JSON.stringify(manifest,null,2)+'\n');
-const lines=['# Clean standalone Phase 0 evidence','','Status: **'+status+'**','',...warnings.map(x=>'- '+x.code+': '+x.configurationField+' | expected: '+JSON.stringify(x.expected)+' | observed: '+JSON.stringify(x.observed)+' | correction: '+x.requiredCorrection),'','Not a deployed-fork proof or security verdict.'];
+const lines=['# Clean standalone Phase 0 evidence','','Status: **'+status+'**','','### Machine coverage','',...Object.entries(coverage).map(([name,r])=>'- '+name+': '+r.status+' ('+r.artifact+')'+(r.reason?' — '+r.reason:'')),'',...warnings.map(x=>'- '+x.code+': '+x.configurationField+' | expected: '+JSON.stringify(x.expected)+' | observed: '+JSON.stringify(x.observed)+' | correction: '+x.requiredCorrection),'','Not a deployed-fork proof or security verdict.'];
 fs.writeFileSync(path.join(dir,'DISCOVERY_SUMMARY_v1.md'),lines.join('\n')+'\n');
 for(const w of warnings)console.log('::warning title='+w.code+'::'+w.configurationField+' expected '+JSON.stringify(w.expected)+'; observed '+JSON.stringify(w.observed)+'; correction '+w.requiredCorrection);
 console.log(JSON.stringify({status,sourceMatches,warnings:warnings.length,files:files.length}));

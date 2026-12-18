@@ -26,6 +26,12 @@ RUN test -f node_modules/@foundry-rs/forge/bin.mjs && \
     chmod +x node_modules/@foundry-rs/forge/bin.mjs node_modules/@foundry-rs/cast/bin.mjs && \
     ln -s /opt/preflight/node_modules/@foundry-rs/forge/bin.mjs /usr/local/bin/forge && \
     ln -s /opt/preflight/node_modules/@foundry-rs/cast/bin.mjs /usr/local/bin/cast
+# Solver for the native Solidity compiler. Pinned manylinux x86-64 wheel, source-blind and offline at scan time.
+RUN printf '%s\n' 'z3-solver==4.12.2.0 --hash=sha256:03921d3021cb6e5dbeaeb94634132a5fbf5403748aa21774efac4047e633af1e' > /tmp/phase0-z3.txt && \
+    python3 -m venv /opt/phase0-solvers && \
+    /opt/phase0-solvers/bin/pip install --require-hashes --only-binary=:all: --no-deps --no-cache-dir \
+      --target /opt/phase0-solvers -r /tmp/phase0-z3.txt && \
+    test -s /opt/phase0-solvers/z3/lib/libz3.so.4.12 && rm /tmp/phase0-z3.txt
 # Independent compiler advisories, lint and upgrade compatibility tooling.
 RUN mkdir -p /opt/phase0-maintenance && \
     npm install --prefix /opt/phase0-maintenance --ignore-scripts --no-audit --no-fund --save-exact \
