@@ -463,7 +463,7 @@ async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
         await step('conserve the raw unit without dust at ratio '+ratio,()=>split.distribute(A.fxn),checkFXN);
       }
       // These vault shares are real in-kind units; this seed is not evidence of a forced liquidation.
-      await step('approve actual vault LP for in-kind splitter exercise',()=>pair.approve(m.vault,UNIT));
+      assert(await pair.allowance(who,m.vault)>=UNIT,'existing vault approval covers in-kind fixture');
       await step('mint genuine vault shares from the pool LP',()=>vault.deposit(UNIT,who));
       await step('seed actual vault shares in the common proceeds destination',()=>vault.transfer(feeReceiver,UNIT));
       await step('split real vault receipt shares in kind 80/20',()=>split.distribute(m.vault),(a,b)=>{
