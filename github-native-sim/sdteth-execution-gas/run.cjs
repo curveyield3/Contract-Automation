@@ -44,7 +44,7 @@ async function main(){
   for(const addr of [SDT,LP,YEARN,GUARD]) assert.notEqual(await provider.getCode(addr),'0x',addr+' missing on fork');
   const red=JSON.parse(fs.readFileSync(path.join(path.dirname(output),'request.json'),'utf8')).purpose.startsWith('RED:');
   const builds={baseline:compile(red?'candidate':'baseline'),candidate:compile('candidate')};
-  // v11 deliberately removes legacy selectors and clone initialization.
+  // Both variants use the direct v11 constructor and unchanged Yearn strategy for the reward comparison.
   report.sizes={baseline:builds.baseline.sizes,candidate:builds.candidate.sizes};console.log('SDT_SIZE',JSON.stringify(report.sizes));save();
   const accounts=await Promise.all(Array.from({length:7},(_,i)=>provider.getSigner(i)));
   const [owner,admin,a,b,c,d,fixture]=accounts;
@@ -76,7 +76,7 @@ async function main(){
         console.log(label,key,'sending');
         const hash=await sender.sendUncheckedTransaction({to,data,value,gasLimit:15000000n});
         console.log(label,key,'submitted',hash);
-        const receipt=await provider.waitForTransaction(hash,1,90000); assert.equal(receipt.status,1);
+        let receipt; for(let i=0;i<90&&!receipt;i++){receipt=await provider.getTransactionReceipt(hash); if(!receipt) await new Promise(resolve=>setTimeout(resolve,1000));} assert(receipt,'Receipt timeout: '+hash); assert.equal(receipt.status,1);
         const row={key,signature,gas:receipt.gasUsed.toString(),hash:receipt.hash,status:'PASS'};
         rows.push(row);console.log(label,key,row.gas,receipt.hash);save();return receipt;
       }catch(e){const row={key,signature,status:'FAIL',error:String(e.shortMessage||e.message||e),gas:e.receipt?.gasUsed?.toString()||null};rows.push(row);report.variants[label].errors.push(row);console.error(label,key,row.error);save();throw e;}
