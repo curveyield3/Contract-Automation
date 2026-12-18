@@ -302,7 +302,8 @@ async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
       ]));
       end+=W;
       const quote=await trader.quoteExtension(id,end);
-      const capacity=await trader.capacity(m.gauge),limit=capacity.full*current.capBps/10000n;
+      const feeAt=async(blockTag)=>{
+      const capacity=await trader.capacity(m.gauge,blockTag==null?{}:{blockTag}),limit=capacity.full*current.capBps/10000n;
       const left=(capacity.used-terms.allocation)*UNIT/limit,right=capacity.used*UNIT/limit;
       const p20=UNIT/5n,p85=85n*UNIT/100n;
       const curve=u=>u<=p20?u*3n/2n:u<=p85?3n*UNIT/10n+(u-p20)*10n/13n:8n*UNIT/10n+(u-p85)*4n/3n;
@@ -313,13 +314,15 @@ async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
         integral+=(q-p)*(curve(p)+curve(q));
       }
       const mean=right===left?curve(left):integral/(2n*(right-left));
-      const expectedFee=(2000n+feeShift)*10n**14n+3000n*10n**14n*mean/UNIT;
-      eq(quote.fee,expectedFee);eq(quote.due,0n);
-      await reject('extension rejects a one-unit fee ceiling miss '+i,()=>trader.extendLease.staticCall(id,end,expectedFee-1n));
-      const extReceipt=await step('extend same lease prospectively '+i,()=>trader.extendLease(id,end,expectedFee),(a,b)=>{
-        eq(json(a),json(b));return {unchangedAssetCustody:true,sameId:id,newEnd:end,fee:expectedFee};
+      return (2000n+feeShift)*10n**14n+3000n*10n**14n*mean/UNIT;
+      };
+      const quotedFee=await feeAt();eq(quote.fee,quotedFee);eq(quote.due,0n);
+      await reject('extension rejects a one-unit fee ceiling miss '+i,()=>trader.extendLease.staticCall(id,end,quotedFee-1n));
+      const extReceipt=await step('extend same lease prospectively '+i,()=>trader.extendLease(id,end,quotedFee+10n**12n),(a,b)=>{
+        eq(json(a),json(b));return {unchangedAssetCustody:true,sameId:id,newEnd:end,feeAtQuote:quotedFee};
       });
       const moved=await acct.openLease(id);
+      const expectedFee=await feeAt(extReceipt.blockNumber);
       const ts=BigInt((await P.getBlock(extReceipt.blockNumber)).timestamp);
       eq(moved.terms.end,end);eq(moved.terms.fee,expectedFee);eq(moved.terms.chargeable,terms.chargeable);
       eq(moved.terms.start,terms.start);eq(moved.terms.allocation,terms.allocation);
@@ -331,7 +334,8 @@ async function fundedLeaseCustody(m, user, pair, fxn, vault, lp, report, save) {
         return total+((terms.chargeable*rate*(segments[k+1].from-v.from))/UNIT)*(3n*v.fee)/(5n*UNIT);
       },0n);
       eq(moved.rent,expectedThrough);
-      report.custody.actions.at(-1).expected.accruedAtExtension=expectedThrough;save();
+      report.custody.actions.at(-1).expected.accruedAtExtension=expectedThrough;
+      report.custody.actions.at(-1).expected.feeAtMinedBlock=expectedFee;save();
     }
     await reject('unrelated claimant cannot close before expiry',()=>merchant.closeLease.staticCall(id));
     await rpc('evm_increaseTime',[120]);
