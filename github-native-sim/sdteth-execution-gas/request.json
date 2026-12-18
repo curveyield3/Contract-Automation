@@ -1,9 +1,9 @@
 {
-  "sourceCommit": "194d61a2b4e19f53fa98b398e00d75735827c6f4",
+  "sourceCommit": "480fa70d472b0fc04883fbd06718c8bc89660d4e",
   "baselineSha256": "ea292104afcffd4f9a8b7c42246336c661e4a75b33cb8ea553320090f85233bf",
-  "candidateSha256": "2bd6c7ba5643640658a00088de5d32b05ab5ea3e12cb1cd36816fff477deb403",
+  "candidateSha256": "fa20febc76b69be21d9444d61fa5bba1242417833f082a0d1abc1f5aeab7553c",
   "dependenciesBlob": "874d820109100b382bb5da926c77f1353f3992b8",
   "baseline": "v11",
-  "candidate": "v11-router",
-  "purpose": "ROUTER: Matched direct pool vs official Curve Router NG guard-preserving fork comparison on unchanged v11 vault"
+  "candidate": "v12",
+  "purpose": "EXPORT-V11: Return exact v11 baseline build ABI and initialization bytecode; no signing or broadcast."
 }
