@@ -196,7 +196,78 @@ const leaseProbeSource='// SPDX-License-Identifier: UNLICENSED\n'+
 // Blueprint v3 increment; source identity is immutable for this receipt.
 const MERCHANT_COMPILE_REF='5fd7b8b6a9eb0e7041c7ff3ac10cf442afbe89a5';
 const MERCHANT_COMPILE_HASHES={...LEASE_HASHES,FXNBoostAccountant:'3dcc47e111781a291d2d533f04acc8c83d6e92022989927d03dca3c93dedbc33'};
-async function compileLease(merchant=false){
+
+// Component fixtures only. No custody, commercial parameters, native writes or executable security reproductions.
+const sampleFixtureSource=`// SPDX-License-Identifier: UNLICENSED
+pragma solidity 0.8.28;
+import {IFXNBoostPaymentReader} from "./FXNBoostAccountant.sol";
+contract SampleGauge {
+ uint256 public deposited;
+ function set(uint256 value) external { deposited=value; }
+ function balanceOf(address) external view returns(uint256){ return deposited; }
+ function workingBalanceOf(address) external view returns(uint256){ return deposited; }
+ function ve() external view returns(address){return address(this);}
+ function calc_withdraw_one_coin(uint256 amount,int128) external pure returns(uint256){return amount;}
+}
+contract SampleReceipt is IFXNBoostPaymentReader {
+ function bookkeeping(uint256) external pure returns(DepositRecord memory){return DepositRecord(address(1),address(0),address(0),1e22,1e24,0,0,0);}
+}`;
+async function sampledAccounting(){
+ await verifyFork();
+ const pin=Number(process.env.FORK_BLOCK), hash=process.env.FORK_HASH;
+ eq((await P.getBlock(pin)).hash,hash);
+ assert((await P.getCode(pairs['fxn-sdfxn'][0],pin)).length>2,'native gauge missing at pin');
+ build=out();
+ const wallet=await P.getSigner(0), owner=await wallet.getAddress();
+ const W=604800n,U=10n**18n,R=1000000031777n,Y=R*2n+123n;
+ const receipts=[];
+ const apply=async (label,p)=>{const r=await tx(label,p);receipts.push({label,hash:r.hash,block:r.blockNumber,gas:r.gasUsed});return r;};
+ const time=t=>rpc('evm_setNextBlockTimestamp',[Number(t)]);
+ const state=async c=>{const z=await c.openLease(1n);return {rent:z.rent,excess:z.excess,through:z.through,observedAt:z.observedAt,deposit:z.deposited,origin:z.excessSegmentStart};};
+ const rent=(a,r,dt,f)=>((a*r*dt/U)*f*3n)/(5n*U);
+ const g=await deploy('SampleGauge',wallet), receipt=await deploy('SampleReceipt',wallet);
+ const p=await deploy('FXNBoostAccountant',wallet,[owner,owner,A.locker,await receipt.getAddress()]);
+ const addr=await g.getAddress(), allocation=10n*U, first=U+127n, second=2n*U+53n;
+ await apply('configure component',p.configurePool(addr,[addr,2,0]));
+ const e=BigInt((await P.getBlock('latest')).timestamp)/W+1n;
+ await time(e*W+100n);
+ await apply('opening rate',p.recordRates(e,[addr],[R]));
+ await apply('open',p.open(owner,[addr,owner,2,100,2000,5000,allocation,0,100n*U,100n*U,U,0,U]));
+ const terms=await p.leaseTerms(1n), start=terms.start, end=terms.end, next=(e+1n)*W;
+ const results=[];
+ await apply('observed deposit',g.set(allocation+first));
+ await time(start+61n); await apply('sample one',p.check(1n));
+ let z=await state(p); eq(z.excess,rent(first,R,61n,terms.fee));eq(z.deposit,allocation+first);eq(z.observedAt,start+61n);
+ results.push({label:'fresh interval',state:z});
+ await time(start+62n); await apply('sample unchanged',p.check(1n));
+ z=await state(p);eq(z.excess,rent(first,R,62n,terms.fee));eq(z.origin,start);
+ // A static call at the just-mined timestamp must return the same sampled LP; it can accrue no new duration.
+ eq((await p.check.staticCall(1n))[0],first);
+ results.push({label:'cumulative rounding and same timestamp',state:z});
+ await time(next+17n);await rpc('evm_mine');
+ await assert.rejects(p.check.staticCall(1n),x=>x.revert?.name==='IncompleteAccounting');
+ eq(json(await state(p)),json(z));
+ await apply('rent-only reconciliation',p.reconcile([1n]));
+ let mid=await state(p);eq(mid.through,next);eq(mid.observedAt,start+62n);
+ results.push({label:'missing rate and independent cursors',state:mid});
+ await apply('backfilled rate',p.recordRates(e+1n,[addr],[Y]));
+ await apply('new sample balance',g.set(allocation+second));
+ const t=next+300n;
+ await time(t);await apply('sample across two epochs',p.check(1n));
+ z=await state(p);
+ const expected=z=>rent(first,R,62n,terms.fee)+rent(second,R,next-start-62n,terms.fee)+rent(second,Y,z-next,terms.fee);
+ eq(z.excess,expected(t));eq(z.observedAt,t);eq(z.origin,start+62n);
+ results.push({label:'cross-epoch retrospective sampling',state:z});
+ await time(end+10n);await apply('post-expiry gauge balance',g.set(0));
+ await apply('settle observed tail',p.check(1n));
+ z=await state(p);eq(z.deposit,allocation+second);eq(z.observedAt,end);eq(z.through,end);eq(z.excess,expected(end));
+ results.push({label:'expiry clamp and last valid sample',state:z});
+ const report={scope:'D02 only: exact Accountant; synthetic gauge/ve/valuation/receipt/rate boundaries on authenticated Ethereum Anvil fork. No token assets, upstream permissions, full lifecycle or real holder validation.',candidate:MERCHANT_COMPILE_REF,pin,hash,receipts,results};
+ fs.writeFileSync(process.env.RUNNER_TEMP+'/sdfxn-merchant-d02.json',json(report));
+ record('MERCHANT_D02_RESULT',{pin,hash,checks:results.length,receipts:receipts.length});
+}
+
+async function compileLease(merchant=false,sample=false){
  const solc=require(process.env.RUNNER_TEMP+'/sdfxn-deps/node_modules/solc');
  const sha256=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
  const raw=fs.readFileSync(process.env.RUNNER_TEMP+'/sdfxn-input.json');
@@ -212,6 +283,7 @@ async function compileLease(merchant=false){
    sel[path]={'*':['abi','evm.bytecode.object','evm.deployedBytecode.object','storageLayout']};
   }
   if(probe){const path=leaseSourcePrefix+'LeaseGasProbe.sol';input.sources[path]={content:leaseProbeSource};sel[path]={'*':['abi','evm.bytecode.object','evm.deployedBytecode.object','storageLayout']};}
+  if(sample){const path=leaseSourcePrefix+'SampleFixtures.sol';input.sources[path]={content:sampleFixtureSource};sel[path]={'*':['abi','evm.bytecode.object']};}
   input.settings.outputSelection=sel;
   const result=JSON.parse(solc.compile(JSON.stringify(input)));
   const errors=(result.errors||[]).filter(x=>x.severity==='error').map(x=>x.formattedMessage);
@@ -228,7 +300,7 @@ async function compileLease(merchant=false){
   const fields=terms?.members?.filter(x=>x.label==='customer'||x.label==='fee');
   const report={ref,hashes,sizes,abiHashes,runtimeHashes,ownerFeeLayout:fields,errors};
   record('lease compile',{...report,compiler:solc.version()});
-  if(probe)fs.writeFileSync(process.env.BUILD_OUTPUT,JSON.stringify(result));
+  if(probe||sample)fs.writeFileSync(process.env.BUILD_OUTPUT,JSON.stringify(result));
   return report;
  }
  if(merchant){
@@ -391,4 +463,4 @@ async function leaseGas(){
  fs.writeFileSync(process.env.RUNNER_TEMP+'/sdfxn-lease-gas.json',json(report));record('LEASE_GAS_RESULT',report);
 }
 
-(process.argv[2]==='setup'?setup():process.argv[2]==='serve'?gateway():process.argv[2]==='compile-lease'?compileLease():process.argv[2]==='compile-merchant'?compileLease(true):process.argv[2]==='lease-gas'?leaseGas():Promise.reject(Error('Unknown mode'))).catch(e=>{console.error(safeErr(e));process.exitCode=1});
+(process.argv[2]==='setup'?setup():process.argv[2]==='serve'?gateway():process.argv[2]==='compile-lease'?compileLease():process.argv[2]==='compile-merchant'?compileLease(true):process.argv[2]==='compile-merchant-d02'?compileLease(true,true):process.argv[2]==='merchant-d02'?sampledAccounting():process.argv[2]==='lease-gas'?leaseGas():Promise.reject(Error('Unknown mode'))).catch(e=>{console.error(safeErr(e));process.exitCode=1});
