@@ -20,6 +20,7 @@ jobs:
       LEASE_MERCHANT_COMPILE: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-merchant-compile]') }}
       LEASE_MERCHANT_COMPONENT: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-merchant-component]') }}
       LEASE_HOLDER_ONLY: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-holder-only]') }}
+      LEASE_FUNDED_CUSTODY: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-funded-custody]') }}
       LEASE_FUNDED_ONLY: ${{ github.ref_name == 'feature/fxn-merchant-blueprint' && github.event_name == 'push' && contains(github.event.head_commit.message, '[fxn-funded-only]') }}
       LEASE_GAS: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[sdFXN-lease-gas]') }}
     steps:
@@ -46,7 +47,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/sdfxn-deps" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund ethers@6.15.0 solc@0.8.28
           curl --fail --silent --show-error --location --retry 3 --max-time 60 'https://raw.githubusercontent.com/curveyield3/Smart-Contracts/28748d66691b6b5df74d2e52bd7c476b1b1b8723/VAULTS/sdFXN/sdFXN_OnlyBoost_standard_v3.json' -o "$RUNNER_TEMP/sdfxn-input.json"
           echo "1e4a57eb9bdf13b724423cead1aa331c08f7477fda47de8d3929a930c729c0c7  $RUNNER_TEMP/sdfxn-input.json" | sha256sum -c -
-          if [ "$LEASE_MERCHANT_COMPONENT" = "true" ] && [ "$LEASE_FUNDED_ONLY" != "true" ]; then
+          if [ "$LEASE_MERCHANT_COMPONENT" = "true" ] && [ "$LEASE_FUNDED_ONLY" != "true" ] && [ "$LEASE_FUNDED_CUSTODY" != "true" ]; then
             node github-native-sim/sdfxn-interactive-fork/run.cjs compile-merchant-component
             exit 0
           fi
@@ -66,6 +67,22 @@ jobs:
           fs.writeFileSync(process.env.BUILD_OUTPUT,JSON.stringify(x));
           console.log('Source hash verified; Solidity compilation complete:',solc.version());
           NODE
+          if [ "$LEASE_FUNDED_CUSTODY" = "true" ]; then
+            BUILD_OUTPUT="$RUNNER_TEMP/fxn-merchant-build.json" timeout --kill-after=5s 180s node github-native-sim/sdfxn-interactive-fork/run.cjs compile-merchant-component
+            node - <<'NODE'
+            const fs=require('node:fs'),assert=require('node:assert/strict');
+            const main=JSON.parse(fs.readFileSync(process.env.BUILD_OUTPUT,'utf8'));
+            const component=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/fxn-merchant-build.json','utf8'));
+            for(const [path,items] of Object.entries(component.contracts)){
+              const existing=main.contracts[path];
+              if(existing)for(const [name,val] of Object.entries(items)){
+                if(name in existing)assert.equal(val.evm.bytecode.object,existing[name].evm.bytecode.object);
+              }
+              main.contracts[path]={...existing,...items};
+            }
+            fs.writeFileSync(process.env.BUILD_OUTPUT,JSON.stringify(main));
+          NODE
+          fi
       - name: Publish exact merchant compile evidence
         if: always() && env.LEASE_MERCHANT_COMPILE == 'true'
         uses: actions/upload-artifact@v4
@@ -103,7 +120,8 @@ jobs:
               mode=merchant-component
               if [ "$LEASE_HOLDER_ONLY" = "true" ]; then mode=holder-component; fi
               if [ "$LEASE_FUNDED_ONLY" = "true" ]; then mode=funded-component; fi
-              timeout 240 node github-native-sim/sdfxn-interactive-fork/run.cjs "$mode"
+              if [ "$LEASE_FUNDED_CUSTODY" = "true" ]; then mode=funded-custody; fi
+              timeout --kill-after=5s 240s node github-native-sim/sdfxn-interactive-fork/run.cjs "$mode"
             else
               node github-native-sim/sdfxn-interactive-fork/run.cjs lease-gas
             fi
@@ -126,6 +144,7 @@ jobs:
             ${{ runner.temp }}/sdfxn-merchant-component.json
             ${{ runner.temp }}/sdfxn-holder-component.json
             ${{ runner.temp }}/sdfxn-funded-component.json
+            ${{ runner.temp }}/sdfxn-merchant-compile.json
           if-no-files-found: error
       - name: Open restricted wallet RPC tunnel
         if: env.LEASE_GAS != 'true' && env.LEASE_MERCHANT_COMPILE != 'true' && env.LEASE_MERCHANT_COMPONENT != 'true'
