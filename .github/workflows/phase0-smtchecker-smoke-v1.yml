@@ -1,0 +1,78 @@
+name: SMTChecker one-contract smoke
+on:
+  workflow_dispatch:
+  push:
+    branches: [machine-intelligence-audit-controller-v1]
+    paths: ['.github/workflows/phase0-smtchecker-smoke-v1.yml']
+permissions:
+  contents: read
+jobs:
+  one-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Prepare evidence and pin native compiler and solver
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p smoke
+          curl -fsSL --connect-timeout 10 --max-time 45 'https://binaries.soliditylang.org/linux-amd64/solc-linux-amd64-v0.8.28+commit.7893614a' -o smoke/solc
+          echo '9a0fb7e0db2c0641dbae1c5cc645dc686820c83af516226abb1c0a2f76636f25  smoke/solc' | sha256sum -c | tee smoke/compiler-integrity.log
+          chmod +x smoke/solc
+          printf '%s\n' 'z3-solver==4.12.2.0 --hash=sha256:03921d3021cb6e5dbeaeb94634132a5fbf5403748aa21774efac4047e633af1e' > smoke/requirements.txt
+          timeout 75s python3 -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --only-binary=:all: --no-deps --target "$RUNNER_TEMP/phase0-z3" -r smoke/requirements.txt 2>&1 | tee smoke/install.log
+          test -s "$RUNNER_TEMP/phase0-z3/z3/lib/libz3.so.4.12"
+          smoke/solc --version | tee smoke/compiler-version.log
+      - name: Prove one known assertion
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          source = """// SPDX-License-Identifier: MIT
+          pragma solidity =0.8.28;
+          contract Small {
+              function increment(uint8 x) external pure returns (uint8 y) {
+                  require(x < type(uint8).max);
+                  y = x + 1;
+                  assert(y > x);
+              }
+          }
+          """
+          pathlib.Path('smoke/input.json').write_text(json.dumps({
+              'language': 'Solidity',
+              'sources': {'Small.sol': {'content': source}},
+              'settings': {'evmVersion': 'cancun', 'outputSelection': {'*': {'*': []}}, 'modelChecker': {
+                  'engine': 'chc', 'solvers': ['z3'], 'timeout': 10000,
+                  'targets': ['assert', 'overflow'], 'contracts': {'Small.sol': ['Small']},
+                  'showProvedSafe': True, 'showUnproved': True, 'showUnsupported': True
+              }}
+          }, indent=2) + '\n')
+          PY
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/phase0-z3/z3/lib"
+          start=$(date +%s%3N)
+          rc=0
+          timeout 30s smoke/solc --standard-json --no-import-callback < smoke/input.json > smoke/result.json 2> smoke/compiler.stderr || rc=$?
+          elapsed=$(( $(date +%s%3N) - start ))
+          printf '{"compiler_exit":%s,"elapsed_ms":%s,"query_limit_ms":10000,"compiler_wall_limit_ms":30000}\n' "$rc" "$elapsed" | tee smoke/execution.json
+          cat smoke/compiler.stderr
+          test "$rc" -eq 0
+          python3 - <<'PY'
+          import json, pathlib
+          d = json.loads(pathlib.Path('smoke/result.json').read_text()).get('errors', [])
+          for x in d: print(x.get('message', ''))
+          assert not any(x.get('severity') in ('error', 'warning') for x in d), 'Compiler/solver emitted errors or unresolved diagnostics'
+          assert any('assertion violation check is safe' in x.get('message', '').lower() for x in d), 'No completed CHC assertion proof'
+          assert any('overflow check is safe' in x.get('message', '').lower() for x in d), 'No completed CHC overflow proof'
+          PY
+      - name: Retain synthetic input and native diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: one-contract-smtchecker-receipt
+          if-no-files-found: warn
+          retention-days: 7
+          path: |
+            smoke/*.json
+            smoke/*.log
+            smoke/compiler.stderr
