@@ -151,16 +151,12 @@ async function checkUpgrades(report,{build,projectRoot,auditScope,out,bundle}){
       const version=ver(u.compilerVersion);
       if(!version){row.error='Exact native compiler version is unavailable.';continue;}
       const bin=path.join(os.homedir(),'.svm',version,'solc-'+version);
-      const input={...d.input,settings:{...d.input.settings,
-        outputSelection:{'*':{'':['ast'],'*':['storageLayout','evm.bytecode.object','evm.bytecode.linkReferences','evm.deployedBytecode.object','evm.methodIdentifiers']}}}};
-      // Do not mix formal solver queries or external import callbacks into this evidence build.
-      delete input.settings.modelChecker;
-      // Foundry build-info can carry CLI-only filesystem options. The
-      // supplemental standard JSON input is source-complete and has no import callback.
-      for(const key of ['allowPaths','basePath','includePaths']){
-        delete input[key];
-        delete input.settings[key];
-      }
+      // Foundry build-info contains a compiler wrapper, not pure solc JSON.
+      // Only admit Standard JSON root fields and retain the exact codegen profile.
+      const settings={...d.input.settings,
+        outputSelection:{'*':{'':['ast'],'*':['storageLayout','evm.bytecode.object','evm.bytecode.linkReferences','evm.deployedBytecode.object','evm.methodIdentifiers']}}};
+      for(const key of ['modelChecker','allowPaths','basePath','includePaths'])delete settings[key];
+      const input={language:d.input.language,sources:d.input.sources,settings};
       const run=spawnSync(bin,['--standard-json','--no-import-callback'],{
         input:JSON.stringify(input),encoding:'utf8',timeout:remaining,killSignal:'SIGKILL',maxBuffer:40*1024*1024,
         cwd:os.tmpdir(),env:{PATH:'/usr/bin:/bin',HOME:os.tmpdir(),LANG:'C'}});
