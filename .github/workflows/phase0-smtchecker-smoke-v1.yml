@@ -63,7 +63,7 @@ jobs:
           for x in d: print(x.get('message', ''))
           assert not any(x.get('severity') in ('error', 'warning') for x in d), 'Compiler/solver emitted errors or unresolved diagnostics'
           assert any('assertion violation check is safe' in x.get('message', '').lower() for x in d), 'No completed CHC assertion proof'
-          assert any('overflow check is safe' in x.get('message', '').lower() for x in d), 'No completed CHC overflow proof'
+          assert any(x.get('message', '').lower().startswith('chc: overflow ') and x.get('message', '').lower().endswith('check is safe!') for x in d), 'No completed CHC overflow proof'
           PY
       - name: Retain synthetic input and native diagnostics
         if: always()
