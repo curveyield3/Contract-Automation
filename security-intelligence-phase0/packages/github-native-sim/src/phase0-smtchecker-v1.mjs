@@ -34,7 +34,7 @@ const outcomeKind = d => {
   if(/is safe!?$/i.test(m))return 'PROVED';
   if(/might happen|could not prove|unproved|unknown|timed out|timeout/i.test(m))return 'UNRESOLVED';
   if(/happens here|violation found/i.test(m))return 'POSSIBLE_VIOLATION';
-  if(d.type==='Warning'&&/not supported|unsupported|not implemented/i.test(m))return 'MODEL_LIMITATION';
+  if(d.severity==='warning'&&(/^(?:7737|8364|5188)$/.test(String(d.errorCode??''))||/not supported|unsupported|not implemented|does not (?:yet )?implement|assembly makes.*(?:spurious|unsupported)/i.test(m)))return 'MODEL_LIMITATION';
   return 'OTHER';
 };
 // Persist locations and result classes, not generated operational counterexample traces.
@@ -134,7 +134,8 @@ export async function collectSmtChecker({ request,build,bundle,projectRoot,audit
             }
             if(c.diagnostics.some(d=>['COMPILER_ERROR','SOLVER_UNAVAILABLE'].includes(d.outcome))){c.reason='SOURCE_MODEL_OR_SOLVER_FAILED';continue;}
             if(!c.safetyCounts.proved&&!c.safetyCounts.possibleViolation&&!c.safetyCounts.unresolved){
-              c.status='NO_TARGET_RESULTS';c.reason='NO_PROOF_OR_TARGET_DIAGNOSTIC_EMITTED';continue;
+              c.status=c.safetyCounts.modelLimitations?'COMPLETED_WITH_LIMITATIONS':'NO_TARGET_RESULTS';
+              c.reason=c.safetyCounts.modelLimitations?'MODEL_LIMITATIONS_WITHOUT_TARGET_RESULTS':'NO_PROOF_OR_TARGET_DIAGNOSTIC_EMITTED';continue;
             }
             c.status=(c.safetyCounts.unresolved||c.safetyCounts.modelLimitations)?'COMPLETED_WITH_LIMITATIONS':'COMPLETED';
             c.reason=c.status==='COMPLETED'?null:'UNRESOLVED_OR_ABSTRACTED_TARGETS';
