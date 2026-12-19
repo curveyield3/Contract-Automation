@@ -111,8 +111,12 @@ export async function collectSmtChecker({ request,build,bundle,projectRoot,audit
             c.analysisInputSha256=digest(JSON.stringify(input));
             const runAttempt=cap=>{
               const began=Date.now(), limitMs=Math.min(cap,timeLeft());
+              const tag=`unit=${index+1} contract=${r.contractResults.length} attempt=${c.attempts.length+1}`;
+              console.error(`[phase0-smt-progress] START ${tag} wall_ms=${limitMs}`);
               const tried=run(bin,input,limitMs,solverLibrary);
-              c.attempts.push({limitMs,elapsedMs:Date.now()-began,status:tried.state,reason:tried.reason??null,
+              const elapsedMs=Date.now()-began;
+              console.error(`[phase0-smt-progress] DONE ${tag} status=${tried.state} elapsed_ms=${elapsedMs}`);
+              c.attempts.push({limitMs,elapsedMs,status:tried.state,reason:tried.reason??null,
                 exitCode:tried.exitCode??null,signal:tried.signal??null});
               return tried;
             };
