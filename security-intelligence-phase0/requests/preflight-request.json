@@ -1,11 +1,11 @@
 {
   "schemaVersion": "curveyield-security-preflight-request-v1",
   "runMode": "SOURCE_PREFLIGHT",
-  "requestId": "web-zip-4a6ecdbbc14dd86c9c710cd19528a0af",
+  "requestId": "web-zip-1a3bb5107c8714ea9ed8d99bac48f727",
   "source": {
     "repository": "curveyield3/Smart-Contracts",
-    "commit": "431a35ee14b2bae4687ba5a4c951e6ac6ca1868c",
-    "archivePath": "cyvlSDT-V21.zip",
-    "archiveSha256": "a505142aaf464357a7edcf17c08b64778cf759dcc3a156f48a5081cdc77fe861"
+    "commit": "c537e6964f43170214c2a37945659a5b7c675a68",
+    "archivePath": "cyvlSDT-V22.zip",
+    "archiveSha256": "9866152b297a61b64a8fde4298bd47fe95754322cc42e9d4b5f2bcc8eb19b394"
   }
 }
