@@ -3,13 +3,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { resolveCompiledSourceFile } from './phase0-compiled-source-resolve-v1.mjs';
 import { sourceIsInScope } from './phase0-audit-scope-v1.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const library = '/opt/phase0-solvers/z3/lib';
-const bounds = { totalMs: 1_800_000, perContractMs: 24_000, retryMs: 120_000, perQueryMs: 10_000, canaryQueryMs: 4_500, canaryWallMs: 15_000 };
+const bounds = { totalMs: 115_000, perContractMs: 34_000, maxWorkers: 4, perQueryMs: 10_000, canaryQueryMs: 4_500, canaryWallMs: 15_000 };
 const targets = ['assert','underflow','overflow','divByZero','popEmptyArray','outOfBounds','balance'];
 const solverOptions = { engine:'chc',solvers:['z3'],showProvedSafe:true,showUnproved:true,showUnsupported:true };
 const makeInput = (sources, settings, modelChecker) => ({
@@ -17,15 +17,21 @@ const makeInput = (sources, settings, modelChecker) => ({
 });
 const preview = v => String(v??'').slice(0,240).replace(/[\r\n]+/g,' ');
 function run(bin,input,timeout,solverLibrary) {
-  const checked=spawnSync(bin,['--standard-json','--no-import-callback'],{
-    input:JSON.stringify(input),encoding:'utf8',timeout,killSignal:'SIGKILL',maxBuffer:24*1024*1024,
-    cwd:os.tmpdir(),env:{PATH:'/usr/bin:/bin',HOME:os.tmpdir(),LD_LIBRARY_PATH:solverLibrary,LANG:'C'},
+  return new Promise(resolve=>{
+    const child=execFile(bin,['--standard-json','--no-import-callback'],{
+      encoding:'utf8',timeout,killSignal:'SIGKILL',maxBuffer:24*1024*1024,
+      cwd:os.tmpdir(),env:{PATH:'/usr/bin:/bin',HOME:os.tmpdir(),LD_LIBRARY_PATH:solverLibrary,LANG:'C'},
+    },(error,stdout)=>{
+      if(error?.killed&&error.signal==='SIGKILL'&&error.code==null)
+        return resolve({state:'TIMED_OUT',reason:'COMPILER_WALL_TIMEOUT',exitCode:null,signal:error.signal});
+      if(error)return resolve({state:'FAILED',reason:typeof error.code==='string'?error.code:'COMPILER_EXIT',
+        exitCode:typeof error.code==='number'?error.code:null,signal:error.signal??null});
+      try{const output=JSON.parse(stdout);resolve({state:'OUTPUT',exitCode:0,diagnostics:output.errors??[]});}
+      catch{resolve({state:'FAILED',reason:'INVALID_COMPILER_JSON',exitCode:0});}
+    });
+    child.stdin.on('error',()=>{}); // Exit/timeout is reported through execFile, not an unhandled EPIPE.
+    child.stdin.end(JSON.stringify(input));
   });
-  if(checked.error?.code==='ETIMEDOUT') return {state:'TIMED_OUT',reason:'COMPILER_WALL_TIMEOUT',exitCode:checked.status,signal:checked.signal};
-  if(checked.error||checked.status!==0) return {state:'FAILED',reason:checked.error?.code??'COMPILER_EXIT',exitCode:checked.status,signal:checked.signal};
-  let output;
-  try{output=JSON.parse(checked.stdout);}catch{return {state:'FAILED',reason:'INVALID_COMPILER_JSON',exitCode:checked.status};}
-  return {state:'OUTPUT',exitCode:checked.status,diagnostics:output.errors??[]};
 }
 const outcomeKind = d => {
   const m=d.message??'';
@@ -50,6 +56,14 @@ export async function collectSmtChecker({ request,build,bundle,projectRoot,audit
     bounds,targets,componentStatus:'FAILED',findingCount:null,unitResults:[],
     limitations:['Only existing assertions and compiler verification targets. External calls are not trusted and CurveYield-specific invariants are not inferred.',
       'SMT result applies to a source model, not deployed bytecode; unsupported modeling and timeouts are reported as unresolved.']};
+  const reportFile=path.join(out,'SMTCHECKER_v1.json');
+  let persistQueue=Promise.resolve();
+  const persist=()=>{
+    // Capture a point-in-time snapshot and serialize writes from concurrent completions.
+    const bytes=JSON.stringify({...report,elapsedMs:report.elapsedMs??(Date.now()-started)},null,2)+'\n';
+    persistQueue=persistQueue.then(async()=>{await fs.writeFile(reportFile+'.tmp',bytes);await fs.rename(reportFile+'.tmp',reportFile);});
+    return persistQueue;
+  };
   try {
     if(build.status!=='completed'||!build.compilationUnits?.length)throw Error('ADMITTED_COMPILATION_UNITS_UNAVAILABLE');
     const probes=new Map();
@@ -86,7 +100,7 @@ export async function collectSmtChecker({ request,build,bundle,projectRoot,audit
         // a zero-exit CLI or empty diagnostics alone is never accepted as a scan.
         if(!probes.has(bin)){
           const canary=makeInput({'Phase0SolverCanary.sol':{content:'// SPDX-License-Identifier: MIT\npragma solidity ='+ver+'; contract Phase0SolverCanary { function f(uint x) external pure { require(x < 100); assert(x <= 100); } }'}},{},{...solverOptions,targets:['assert'],timeout:bounds.canaryQueryMs});
-          const probe=run(bin,canary,Math.min(bounds.canaryWallMs,timeLeft()),solverLibrary);
+          const probe=await run(bin,canary,Math.min(bounds.canaryWallMs,timeLeft()),solverLibrary);
           probes.set(bin,{status:probe.state,reason:probe.reason??null,proved:probe.diagnostics?.some(d=>outcomeKind(d)==='PROVED')??false,
             diagnosticCodes:(probe.diagnostics??[]).map(d=>d.errorCode??null),exitCode:probe.exitCode??null});
         }
@@ -99,30 +113,37 @@ export async function collectSmtChecker({ request,build,bundle,projectRoot,audit
         }
         const settings={};
         for(const k of ['evmVersion','remappings','viaIR','optimizer','libraries','metadata'])if(unit.settings?.[k]!==undefined)settings[k]=unit.settings[k];
-        r.contractResults=[];
-        for(const [file,contracts] of Object.entries(r.contracts))for(const name of contracts) {
-          const c={file,name,status:'FAILED',reason:null,diagnostics:[],safetyCounts:{proved:0,possibleViolation:0,unresolved:0,modelLimitations:0}};
-          r.contractResults.push(c);
+
+        r.contractResults=Object.entries(r.contracts).flatMap(([file,names])=>names.map(name=>({
+          file,name,status:'PENDING',reason:null,diagnostics:[],attempts:[],
+          safetyCounts:{proved:0,possibleViolation:0,unresolved:0,modelLimitations:0}
+        })));
+        report.componentStatus='IN_PROGRESS';
+        await persist();
+        let next=0;
+        const work=async()=>{
+          while(next<r.contractResults.length){
+          const contractIndex=next++;
+          const c=r.contractResults[contractIndex],{file,name}=c;
           const t=Date.now();
+          c.status='FAILED';
           try{
             if(timeLeft()<1000){c.status='TIMED_OUT';c.reason='TOTAL_ANALYZER_BUDGET_EXHAUSTED';continue;}
             const modelChecker={...solverOptions,targets,timeout:bounds.perQueryMs,contracts:{[file]:[name]},extCalls:'untrusted'};
             const input=makeInput(sources,settings,modelChecker);
             c.analysisInputSha256=digest(JSON.stringify(input));
-            const runAttempt=cap=>{
+            const runAttempt=async cap=>{
               const began=Date.now(), limitMs=Math.min(cap,timeLeft());
-              const tag=`unit=${index+1} contract=${r.contractResults.length} attempt=${c.attempts.length+1}`;
+              const tag=`unit=${index+1} contract=${contractIndex+1} attempt=1`;
               console.error(`[phase0-smt-progress] START ${tag} wall_ms=${limitMs}`);
-              const tried=run(bin,input,limitMs,solverLibrary);
+              const tried=await run(bin,input,limitMs,solverLibrary);
               const elapsedMs=Date.now()-began;
               console.error(`[phase0-smt-progress] DONE ${tag} status=${tried.state} elapsed_ms=${elapsedMs}`);
               c.attempts.push({limitMs,elapsedMs,status:tried.state,reason:tried.reason??null,
                 exitCode:tried.exitCode??null,signal:tried.signal??null});
               return tried;
             };
-            c.attempts=[];
-            let result=runAttempt(bounds.perContractMs);
-            if(result.state==='TIMED_OUT'&&timeLeft()>=1000)result=runAttempt(bounds.retryMs);
+            const result=await runAttempt(bounds.perContractMs);
             c.exitCode=result.exitCode??null;c.signal=result.signal??null;
             if(result.state!=='OUTPUT'){c.status=result.state;c.reason=result.reason;continue;}
             c.diagnostics=result.diagnostics.map(d=>limitedDiagnostic(d,outcomeKind(d))).filter(d=>d.outcome!=='OTHER');
@@ -142,8 +163,11 @@ export async function collectSmtChecker({ request,build,bundle,projectRoot,audit
           }finally {
             c.elapsedMs=Date.now()-t;
             for(const k of Object.keys(r.safetyCounts))r.safetyCounts[k]+=c.safetyCounts[k];
+            await persist();
           }
-        }
+          }
+        };
+        await Promise.all(Array.from({length:Math.min(bounds.maxWorkers,r.contractResults.length)},work));
         const states=r.contractResults.map(c=>c.status);
         r.status=states.every(x=>x==='COMPLETED')?'COMPLETED':
           states.every(x=>x.startsWith('COMPLETED'))?'COMPLETED_WITH_LIMITATIONS':
@@ -162,6 +186,6 @@ export async function collectSmtChecker({ request,build,bundle,projectRoot,audit
     report.findingCount=observed.length?observed.reduce((a,r)=>a+r.safetyCounts.possibleViolation,0):null;
   }catch(e){report.error=preview(e.message);}
   report.elapsedMs=Date.now()-started;
-  await fs.writeFile(path.join(out,'SMTCHECKER_v1.json'),JSON.stringify(report,null,2)+'\n');
+  await persist();
   return report;
 }
