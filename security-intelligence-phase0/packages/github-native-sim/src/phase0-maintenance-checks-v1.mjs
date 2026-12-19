@@ -211,7 +211,7 @@ async function checkUpgrades(report,{build,projectRoot,auditScope,out,bundle}){
   report.componentStatus=report.units.every(u=>u.status==='NO_UPGRADEABLE_CONTRACTS_DETECTED')?'NOT_APPLICABLE':report.units.every(u=>['COMPLETED','NO_UPGRADEABLE_CONTRACTS_DETECTED'].includes(u.status))?'COMPLETED':'PARTIAL';
   report.limitations.push('Only explicitly supported upgradeable contracts are validated. A missing prior implementation/reference never establishes storage compatibility. Native or matched-output validation build info is required; unavailable units remain visible.');
 }
-export async function collectMaintenanceChecks({request,build,bundle,projectRoot,auditScope,out}){
+export async function collectMaintenanceChecks({request,build,bundle,projectRoot,auditScope,out},{onlyOpenZeppelin=false}={}){
   const context={request,build,bundle,projectRoot,auditScope,out};
   const entries=[
     ['SOLIDITY_COMPILER_BUGS_v1.json','compiler-bugs',pin.compilerDatabase,r=>checkCompilerDatabase(r,bundle)],
@@ -219,6 +219,7 @@ export async function collectMaintenanceChecks({request,build,bundle,projectRoot
     ['OPENZEPPELIN_UPGRADES_v1.json','openzeppelin-upgrades',pin.upgradesCore,r=>checkUpgrades(r,context)]
   ];
   for(const [file,engine,version,run] of entries){
+    if(onlyOpenZeppelin&&engine!=='openzeppelin-upgrades')continue;
     const report=baseReport(engine,version,request,bundle);
     try{await run(report);}catch(e){report.componentStatus='PARTIAL';report.limitations.push(String(e?.message??e).slice(0,2000));}
     await reportFile(out,file,report);

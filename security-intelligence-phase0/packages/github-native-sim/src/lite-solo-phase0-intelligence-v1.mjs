@@ -1166,6 +1166,17 @@ async function main(){
   const build=await withProgressStage('compile-exact-build',()=>compileWithPrivateCacheV1({request,pseudo,projectRoot:detected.absolute,compile:()=>buildProject({projectRoot:detected.absolute,request:pseudo})}));
   const admittedInventory=await withProgressStage('collect-admitted-inventory',()=>collectAdmittedInventoryV1(detected.absolute,{build,admittedRoot:extractionRoot,scope:auditScope}));
   const executionBuildArtifacts=buildExecutionArtifactBundleV2({request:pseudo,build});
+  if(process.env.CURVEYIELD_PHASE0_COLLECTION_MODE==='OPENZEPPELIN_ONLY'){
+    const sourceIdentity={repository:request.source.repository,commit:request.source.commit,archiveSha256:observed,
+      buildConfigurationDigestSha256:executionBuildArtifacts.buildConfigurationDigestSha256};
+    await fs.writeFile(path.join(out,'ISOLATED_DIAGNOSTIC_v1.json'),JSON.stringify({
+      collectionMode:'OPENZEPPELIN_ONLY',notFullPhase0:true,sourceIdentity
+    },null,2)+'\n');
+    await withProgressStage('maintenance-checks',()=>collectMaintenanceChecks({
+      request,build,bundle:executionBuildArtifacts,projectRoot:detected.absolute,auditScope,out
+    },{onlyOpenZeppelin:true}));
+    return;
+  }
   // The native compilation units are authoritative; a mixed Hardhat build can
   // expose only its primary version in build.compilerVersions. Preserve *all*
   // Solidity units here, before formal analysis or model dispatch begins.

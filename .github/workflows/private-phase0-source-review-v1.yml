@@ -71,6 +71,8 @@ jobs:
             destination:{repository:'curveyield3/Audit-Controller',ref:'machine-intelligence-audit-controller-v1',campaignPath:'Phase 0 initialization data'}};
           fs.writeFileSync('.preflight-input/request.json',JSON.stringify(adapted,null,2)+'\n');
           NODE
+          collection_mode=$(jq -er '.collectionMode // "FULL" | select(. == "FULL" or . == "OPENZEPPELIN_ONLY")' "$RUNNER_TEMP/private-request.json")
+          echo "collection_mode=$collection_mode" >> "$GITHUB_OUTPUT"
           repo="$(jq -er '.source.repository' .preflight-input/request.json)"
           commit="$(jq -er '.source.commit' .preflight-input/request.json)"
           rel="$(jq -er '.source.archivePath' .preflight-input/request.json)"
@@ -126,9 +128,13 @@ jobs:
         run: mkdir -p .preflight-output
       - name: Run copied compiler, Source Intelligence, inventory, Slither, Wake, Mythril, Semgrep, SMTChecker and maintenance checks in network-isolated sandbox
         shell: bash
+        env:
+          COLLECTION_MODE: ${{ steps.admission.outputs.collection_mode }}
         run: |
           set -euo pipefail
-          docker run --rm --network none --read-only --cap-drop ALL \
+          bound=()
+          if [[ "$COLLECTION_MODE" == OPENZEPPELIN_ONLY ]]; then bound=(timeout --kill-after=5s 110s); fi
+          "${bound[@]}" docker run --rm --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges --pids-limit 256 --memory 6g \
             --user "$(id -u):$(id -g)" \
             --tmpfs /tmp:rw,nosuid,nodev,size=3g,mode=1777 \
@@ -136,6 +142,7 @@ jobs:
             --mount "type=bind,source=$GITHUB_WORKSPACE/.preflight-plan,target=/toolchain-plan,readonly" \
             --mount "type=bind,source=$GITHUB_WORKSPACE/.preflight-output,target=/output" \
             --env SECURITY_PREFLIGHT_LOCAL_ARCHIVE=/input/source.zip \
+            --env "CURVEYIELD_PHASE0_COLLECTION_MODE=$COLLECTION_MODE" \
             --env PHASE0_PRIVATE_BUILD_CACHE_ENABLED=false \
             --env SECURITY_PREFLIGHT_OFFLINE_COMPILERS=1 \
             --env FOUNDRY_OFFLINE=true \
@@ -152,7 +159,7 @@ jobs:
               print; fflush();
             }'
       - name: Produce reader-facing discovery and cryptographic evidence index
-        if: ${{ !cancelled() && steps.admission.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.admission.outcome == 'success' && steps.admission.outputs.collection_mode == 'FULL' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -163,7 +170,7 @@ jobs:
           # Remove the untrusted, extracted working copy; upload only analytical evidence.
           rm -rf .preflight-output/evidence/work
       - name: Require source-bound inventory before claiming collection success
-        if: ${{ !cancelled() && steps.admission.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.admission.outcome == 'success' && steps.admission.outputs.collection_mode == 'FULL' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -244,11 +251,26 @@ jobs:
           fi
 
 
+      - name: Verify isolated OpenZeppelin diagnostic evidence
+        if: ${{ !cancelled() && steps.admission.outcome == 'success' && steps.admission.outputs.collection_mode == 'OPENZEPPELIN_ONLY' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=$(jq -er '.source.archiveSha256' .preflight-input/request.json)
+          rm -rf .preflight-output/evidence/work
+          jq -e --arg expected "$expected" '.source.archiveSha256 == $expected and
+            .reviewSourceIdentity.archiveSha256Observed == $expected and
+            (.componentStatus == "COMPLETED" or .componentStatus == "NOT_APPLICABLE")' \
+            .preflight-output/evidence/OPENZEPPELIN_UPGRADES_v1.json >/dev/null
+          jq -e '.collectionMode=="OPENZEPPELIN_ONLY" and .notFullPhase0==true' \
+            .preflight-output/evidence/ISOLATED_DIAGNOSTIC_v1.json >/dev/null
+
       - name: Publish source and evidence to Audit-Controller
         if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
           ADMISSION: ${{ steps.admission.outcome }}
+          COLLECTION_MODE: ${{ steps.admission.outputs.collection_mode }}
           COLLECTION: ${{ job.status }}
           REQUEST_COMMIT: ${{ steps.resolve.outputs.commit }}
         run: |
@@ -283,7 +305,7 @@ jobs:
           done
           if [[ -f "$RUNNER_TEMP/collection.log" ]]; then cp "$RUNNER_TEMP/collection.log" "$dir/collection.log"; fi
           if [[ "$COLLECTION" == success ]]; then test -s "$dir/evidence.zip"; fi
-          jq -n --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --arg commit "$REQUEST_COMMIT" --arg admission "$ADMISSION" --arg collection "$COLLECTION" '{run:$run,requestCommit:$commit,admission:$admission,collection:$collection}' > "$dir/status.json"
+          jq -n --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --arg commit "$REQUEST_COMMIT" --arg admission "$ADMISSION" --arg collection "$COLLECTION" --arg mode "$COLLECTION_MODE" '{run:$run,requestCommit:$commit,admission:$admission,collection:$collection,collectionMode:$mode}' > "$dir/status.json"
           cd "$root"
           git config user.name github-actions
           git config user.email github-actions@users.noreply.github.com
