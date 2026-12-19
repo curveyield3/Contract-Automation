@@ -9,7 +9,7 @@ import { sourceIsInScope } from './phase0-audit-scope-v1.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const library = '/opt/phase0-solvers/z3/lib';
-const bounds = { totalMs: 165_000, perContractMs: 8_000, retryMs: 16_000, perQueryMs: 100 };
+const bounds = { totalMs: 1_800_000, perContractMs: 24_000, retryMs: 120_000, perQueryMs: 10_000, canaryQueryMs: 4_500, canaryWallMs: 15_000 };
 const targets = ['assert','underflow','overflow','divByZero','popEmptyArray','outOfBounds','balance'];
 const solverOptions = { engine:'chc',solvers:['z3'],showProvedSafe:true,showUnproved:true,showUnsupported:true };
 const makeInput = (sources, settings, modelChecker) => ({
@@ -85,8 +85,8 @@ export async function collectSmtChecker({ request,build,bundle,projectRoot,audit
         // Confirm an actual theorem was discharged with this compiler and solver;
         // a zero-exit CLI or empty diagnostics alone is never accepted as a scan.
         if(!probes.has(bin)){
-          const canary=makeInput({'Phase0SolverCanary.sol':{content:'// SPDX-License-Identifier: MIT\npragma solidity ='+ver+'; contract Phase0SolverCanary { function f(uint x) external pure { require(x < 100); assert(x <= 100); } }'}},{},{...solverOptions,targets:['assert'],timeout:1500});
-          const probe=run(bin,canary,Math.min(5000,timeLeft()),solverLibrary);
+          const canary=makeInput({'Phase0SolverCanary.sol':{content:'// SPDX-License-Identifier: MIT\npragma solidity ='+ver+'; contract Phase0SolverCanary { function f(uint x) external pure { require(x < 100); assert(x <= 100); } }'}},{},{...solverOptions,targets:['assert'],timeout:bounds.canaryQueryMs});
+          const probe=run(bin,canary,Math.min(bounds.canaryWallMs,timeLeft()),solverLibrary);
           probes.set(bin,{status:probe.state,reason:probe.reason??null,proved:probe.diagnostics?.some(d=>outcomeKind(d)==='PROVED')??false,
             diagnosticCodes:(probe.diagnostics??[]).map(d=>d.errorCode??null),exitCode:probe.exitCode??null});
         }

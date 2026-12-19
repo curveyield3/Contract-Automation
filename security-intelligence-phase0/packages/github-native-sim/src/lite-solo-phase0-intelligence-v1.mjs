@@ -485,7 +485,7 @@ async function runMythrilDetectors({build,sourceCommit,auditScope,out}){
   await fs.mkdir(stage,{recursive:true});
   const results=[],findings=[],limitations=[];
   const options={version:'0.24.8',bytecodeMode:'RUNTIME_ONLY',maxTransactions:2,maxDepth:64,
-    executionTimeoutSeconds:12,solverTimeoutMilliseconds:3000,wallTimeoutMilliseconds:30000,
+    executionTimeoutSeconds:12,solverTimeoutMilliseconds:9000,wallTimeoutMilliseconds:30000,
     onchainData:false,dependencyPruning:true};
   let eligibleCount=0,skippedNonExecutableCount=0,skippedUnlinkedCount=0,unsupportedCount=0;
   const unitTargets=new Map((build.compilationUnits??[]).map(unit=>[unit.unitId,unit.settings?.evmVersion??null]));
