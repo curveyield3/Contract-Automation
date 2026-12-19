@@ -155,10 +155,12 @@ async function checkUpgrades(report,{build,projectRoot,auditScope,out,bundle}){
         outputSelection:{'*':{'':['ast'],'*':['storageLayout','evm.bytecode.object','evm.bytecode.linkReferences','evm.deployedBytecode.object','evm.methodIdentifiers']}}}};
       // Do not mix formal solver queries or external import callbacks into this evidence build.
       delete input.settings.modelChecker;
-      // Foundry may retain CLI-only file access metadata. All sources are
-      // embedded; keep the exact build settings and disable import callbacks.
-      delete input.allowPaths;
-      delete input.settings.allowPaths;
+      // Foundry build-info can carry CLI-only filesystem options. The
+      // supplemental standard JSON input is source-complete and has no import callback.
+      for(const key of ['allowPaths','basePath','includePaths']){
+        delete input[key];
+        delete input.settings[key];
+      }
       const run=spawnSync(bin,['--standard-json','--no-import-callback'],{
         input:JSON.stringify(input),encoding:'utf8',timeout:remaining,killSignal:'SIGKILL',maxBuffer:40*1024*1024,
         cwd:os.tmpdir(),env:{PATH:'/usr/bin:/bin',HOME:os.tmpdir(),LANG:'C'}});
