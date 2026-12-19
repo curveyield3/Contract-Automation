@@ -1,0 +1,116 @@
+name: cyvlSDT exact V22 principal fork rehearsal
+on:
+  push:
+    branches: [machine-intelligence-audit-controller-v1]
+    paths: ['.github/workflows/cyvlsdt-v22-principal-fork-v1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  principal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile pinned V22 source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out build src-exact
+          GH_REPO=curveyield3/Smart-Contracts gh api 'repos/curveyield3/Smart-Contracts/git/blobs/14130bacaf12f969bcd356f9c3f0c0b45c91b311' --jq .content | base64 -d > build/source.zip
+          echo '9866152b297a61b64a8fde4298bd47fe95754322cc42e9d4b5f2bcc8eb19b394  build/source.zip' | sha256sum -c
+          unzip -q build/source.zip -d src-exact
+          curl -fsSL --connect-timeout 10 --max-time 40 'https://binaries.soliditylang.org/linux-amd64/solc-linux-amd64-v0.8.28+commit.7893614a' -o build/solc
+          echo '9a0fb7e0db2c0641dbae1c5cc645dc686820c83af516226abb1c0a2f76636f25  build/solc' | sha256sum -c
+          chmod +x build/solc
+          python3 - <<'PY'
+          import json, pathlib, tomllib
+          root=pathlib.Path('src-exact')
+          c=tomllib.loads((root/'foundry.toml').read_text())['profile']['default']
+          assert (c['solc_version'],c['evm_version'],c['via_ir'],c['optimizer'],c['optimizer_runs'])==('0.8.28','cancun',True,True,25)
+          src={p.relative_to(root).as_posix():{'content':p.read_text()} for p in root.rglob('*.sol')}
+          assert len(src)==56
+          s={'remappings':c['remappings'],'metadata':{'bytecodeHash':'ipfs','appendCBOR':True,'useLiteralContent':False},
+             'optimizer':{'enabled':True,'runs':25},'viaIR':True,'evmVersion':'cancun','libraries':{},
+             'outputSelection':{'*':{'*':['abi','evm.bytecode.object','evm.deployedBytecode.object']}}}
+          pathlib.Path('build/standard-input.json').write_text(json.dumps({'language':'Solidity','sources':src,'settings':s}))
+          PY
+          timeout 65s build/solc --standard-json --no-import-callback < build/standard-input.json > build/standard-output.json 2> build/compiler.stderr
+          jq -e '(.errors // [] | map(select(.severity=="error")) | length)==0 and (.contracts|type=="object")' build/standard-output.json >/dev/null
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          o=json.loads(pathlib.Path('build/standard-output.json').read_bytes())['contracts']
+          expected=[["contracts/CurveYieldPoLHarvestModule.sol","CurveYieldPoLHarvestModule","5cbc3f513dab09387012a87a59a12ae8470696f4b0d29f2d1a7c203b571f37aa","dbd9b93375079a5751ea167337e94e2f6506a760f89bd3e8e6f09c96917a3e49"],["contracts/CurveYieldPoLSafeModule.sol","CurveYieldPoLSafeModule","fe9fc661f926d568547de87bbb85fccb4dfa34099e51a1ebd333d6d677ba8c0f","82c9acd5b84e0ceccbbd1904e1d19f7fdb8ea85a51f7d0d6adf39ec12a68892f"],["contracts/CurveYieldRevenueStrategyV8.sol","CurveYieldRevenueStrategyV8","deabe6f7f2073f6509baf6beef684465209baf10a2590f60132660bae7a04a3b","e5bcd3f72a3c62ffe3c75c3d1a9b6b8b2c996d9739a3db8ce6fe56ecde3ee9a3"],["contracts/CurveYieldUsdcRewardConverter.sol","CurveYieldUsdcRewardConverter","dc9170bb94280c73a51c75940d67f37ed9321ad51d04efc0ed22976ce5e03b71","1833c01e8aa72bf74cf93147458819f9e08e47acf17d0f4a42743a694ad75449"],["contracts/CurveYieldVaultV9cyvlSDT.sol","CurveYieldVaultV9cyvlSDT","de88a4e5dd61bd0c6be978d12ca72976eebc477d2b48d6f8ebb29ece4260437b","5a306b441baa4784bcb376c1d515c9940bce29b1627d6be07806a77d95a6806a"],["contracts/CurveYieldVlSDTBoostMerchant.sol","CurveYieldVlSDTBoostMerchant","8ee70c8b4292f428d724593f60e2c5450e1617ca038694eeb602901f2eec5bef","dcca9070c3f2047db4307cff8ddea3b16427a316017b399b52a7ce8bc7eb8869"],["contracts/CurveYieldVlSDTDaoDelegation.sol","CurveYieldVlSDTDaoDelegation","dcc6bbce62fb250afbbd82c3e0dc8125c0fde05860590640a2bcecb70e0ed12c","ad212b64ce6a994905786cb4160a23580014cacf5f644e7026fbcaaae504bb0f"],["contracts/CurveYieldVlSDTLocker.sol","CurveYieldVlSDTLocker","e5763661889a46edb6b014191d29eaec2bd7b88887a753a99a6932af9400f761","6b3d163083d3a07d112a2383ca429a274b4053c6367e3a4b37714299d4974a4b"],["contracts/CurveYieldvlSDTStaking.sol","CurveYieldvlSDTStaking","9d6714a9ef33d4446a235b6f423e6a767b72b823cefeaa077dbef4a468095fca","0b54e700e5f7929ad2821fea762198d6294c742511793baa316071c5b8aad4ab"],["contracts/CurveYieldVlSDTToken.sol","CurveYieldVlSDTToken","df54850481fe7759f19ee8869bbf69ab23639df464fa85df297dcfc2b2a29204","063944518408d6788812d216d1a4430cff66deb370743adc8d7e3e24af521917"],["lib/openzeppelin-contracts/contracts/proxy/ERC1967/ERC1967Proxy.sol","ERC1967Proxy","319c6a5374d3279f6daa0a59f0e96c80d8be2a75ee8b0421000fb60ac91bafdc","a2cc284f66971e46dfc617e5a55a7688aea2c63ef473d2f46b9e8cd7ff9dcbc9"]]
+          def digests(h):
+              return {hashlib.sha256(bytes.fromhex(h)).hexdigest(),hashlib.sha256(('0x'+h).encode()).hexdigest()}
+          for file,name,creation,runtime in expected:
+              v=o[file][name]['evm']
+              assert creation in digests(v['bytecode']['object']), (name,'creation mismatch')
+              assert runtime in digests(v['deployedBytecode']['object']), (name,'runtime mismatch')
+          pathlib.Path('out/bytecode-binding.json').write_text(json.dumps({'matched':len(expected),'bindings':expected},indent=2)+'\n')
+          PY
+          sha256sum build/standard-input.json build/standard-output.json > out/build-digests.txt
+      - name: Prepare isolated Anvil client
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 65s npm install --prefix build --no-audit --no-fund --ignore-scripts --save-exact ethers@6.15.0 @foundry-rs/anvil-linux-amd64@1.7.1 > build/npm.log 2>&1
+          build/node_modules/@foundry-rs/anvil-linux-amd64/bin/anvil --version > out/anvil-version.txt
+      - name: Select read-only archive and rehearse V22 principal flow
+        timeout-minutes: 2
+        env:
+          RPC_ETH: ${{ secrets.RPC_ETHEREUM }}
+          RPC_ETH_ALT: ${{ secrets.ETHEREUM_RPC_URL }}
+          RPC_ETH_ARCHIVE: ${{ secrets.ETHEREUM_ARCHIVE_RPC_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export URL_FILE="$RUNNER_TEMP/selected-fork-url"
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const candidates=[process.env.RPC_ETH_ARCHIVE,process.env.RPC_ETH,process.env.RPC_ETH_ALT,
+            'https://ethereum-rpc.publicnode.com','https://eth.drpc.org','https://1rpc.io/eth','https://eth-mainnet.g.alchemy.com/v2/demo'].filter(Boolean);
+          const pin='0x'+(26599198).toString(16);
+          async function read(url,method,params){
+            const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params}),signal:AbortSignal.timeout(7000)});
+            if(!r.ok)throw Error('HTTP_'+r.status);
+            const j=await r.json();if(j.error)throw Error('RPC_'+j.error.code);return j.result;
+          }
+          const rows=await Promise.all(candidates.map(async(url,id)=>{
+            const time=Date.now();
+            try{
+              const [chain,head,code]=await Promise.all([read(url,'eth_chainId',[]),read(url,'eth_getBlockByNumber',[pin,false]),read(url,'eth_getCode',['0x94818a7baa7e9f5dc62ce4da1b52ef9a760b80b8',pin])]);
+              if(chain!=='0x1'||head?.hash!=='0x115e0ab0a794b518f815dba91b4a11c82c9bd3408c187cbb8e93900ac6571ba6'||!code||code==='0x')throw Error('PIN_MISMATCH');
+              return {id,ok:true,ms:Date.now()-time};
+            }catch(e){ return {id,ok:false,reason:e.name==='TimeoutError'?'TIMEOUT':/^(HTTP_|RPC_|PIN_MISMATCH)/.test(e.message)?e.message:'READ_FAILED',ms:Date.now()-time};}
+          }));
+          fs.writeFileSync('out/archive-admission.json',JSON.stringify({pin,rows},null,2));
+          const selected=rows.filter(x=>x.ok).sort((a,b)=>a.ms-b.ms)[0];
+          if(!selected) throw Error('NO_ARCHIVE_PROVIDER_SERVED_PIN');
+          fs.writeFileSync(process.env.URL_FILE,candidates[selected.id],{mode:0o600});
+          JS
+          UPSTREAM=$(cat "$URL_FILE")
+          echo "::add-mask::$UPSTREAM"
+          build/node_modules/@foundry-rs/anvil-linux-amd64/bin/anvil --host 127.0.0.1 --port 8545 --chain-id 31337 --hardfork cancun --fork-url "$UPSTREAM" --fork-block-number 26599198 --silent > "$RUNNER_TEMP/anvil.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; rm -f "$URL_FILE"' EXIT
+          ready=0
+          for i in {1..20}; do
+            if curl -fsS --max-time 1 http://127.0.0.1:8545 -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' | jq -e '.result=="0x7a69"' >/dev/null; then ready=1; break; fi
+            sleep 0.5
+          done
+          if [[ "$ready" != 1 ]]; then printf '{"status":"failed","stage":"local Anvil readiness"}\n' > out/fork-receipt.json; exit 1; fi
+          cp security-intelligence-phase0/diagnostics/cyvlsdt-v22-principal-fork-v1.mjs build/fork.mjs
+          timeout --kill-after=3s 90s node build/fork.mjs
+      - name: Preserve receipts and partial failures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cyvlsdt-v22-principal-fork-receipts
+          if-no-files-found: warn
+          retention-days: 7
+          path: out/
