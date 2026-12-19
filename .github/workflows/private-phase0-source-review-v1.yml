@@ -147,6 +147,7 @@ jobs:
             curveyield-security-preflight:local \
             sh -c 'ln -s /opt/preflight/.svm /tmp/.svm && exec node packages/github-native-sim/src/lite-solo-phase0-intelligence-v1.mjs --request /input/request.json --output /output/evidence' 2>&1 | tee "$RUNNER_TEMP/collection.log" | awk '
             /^\[phase0-intelligence-primary\] (START [a-z0-9-]+|DONE [a-z0-9-]+ elapsed_seconds=[0-9]+|ACTIVE [a-z0-9-]+ elapsed_seconds=[0-9]+)$/ ||
+            /^\[phase0-maintenance\] (compiler-bugs|solhint|openzeppelin-upgrades) [A-Z_]+$/ ||
             /^\[phase0-smt-progress\] (START unit=[0-9]+ contract=[0-9]+ attempt=[0-9]+ wall_ms=[0-9]+|DONE unit=[0-9]+ contract=[0-9]+ attempt=[0-9]+ status=[A-Z_]+ elapsed_ms=[0-9]+)$/ {
               print; fflush();
             }'

@@ -1218,10 +1218,6 @@ async function main(){
       limitations:[detail],requiredSemanticReview:true};
     console.error('Mythril symbolic analysis incomplete: '+detail);
   }
-  try {
-    await withProgressStage('solidity-smtchecker-required',()=>collectSmtChecker({request,build,
-      bundle:executionBuildArtifacts,projectRoot:detected.absolute,auditScope,out}));
-  }catch(error){console.error('Required SMTChecker evidence not written: '+String(error?.message??error));}
   const sbom=await withProgressStage('generate-sbom',()=>generateBuildSbomV1({projectRoot:detected.absolute,request:pseudo,build,admittedInventory}));
   const sourceIntelligence=await withProgressStage('generate-source-intelligence',()=>generateSourceIntelligenceTechnicalBundleV1({projectRoot:detected.absolute,request:pseudo,build,analysis:{slither,wake,mythril},admittedInventory,sharedSbom:sbom}));
   await writeReviewInventoryOutputsV1({outputDir:out,projectRoot:detected.absolute,build,request,slither,admittedInventory,policy:process.env.ADR_DETECTION_POLICY||null,reviewPolicy:process.env.ADR_DETECTION_REVIEW_POLICY||null});
@@ -1258,6 +1254,10 @@ async function main(){
   try{
     await withProgressStage('maintenance-checks',()=>collectMaintenanceChecks({request,build,bundle:executionBuildArtifacts,projectRoot:detected.absolute,auditScope,out}));
   }catch(error){console.error('Independent maintenance evidence incomplete: '+String(error?.message??error));}
+  try {
+    await withProgressStage('solidity-smtchecker-required',()=>collectSmtChecker({request,build,
+      bundle:executionBuildArtifacts,projectRoot:detected.absolute,auditScope,out}));
+  }catch(error){console.error('Required SMTChecker evidence not written: '+String(error?.message??error));}
   process.stdout.write(JSON.stringify({status:'PASS',projectPath:detected.relativePath,compiler:cfg,build:{system:build.system,sourceFiles:build.sourceInventoryFiles,artifacts:build.artifacts?.length??0},slither:{status:slither.status,findings:slither.findingCount??0,repairs:slither.repairAttempts?.length??0},wake:{status:wake.status,findings:wake.findingCount??0,solidityUnits:wake.solidityUnitCount},mythril:{status:mythril.status,findings:mythril.findingCount??0,eligibleContracts:mythril.eligibleCount,completedContracts:mythril.completedCount},sourceIntelligence:{contracts:sourceIntelligence.contracts?.length??0,functions:sourceIntelligence.functions?.length??0,storage:sourceIntelligence.storageLayout?.length??0,callGraph:sourceIntelligence.callGraph?.length??0,externalInterfaces:sourceIntelligence.externalInterfaces?.length??0,valueFlows:sourceIntelligence.valueFlowCandidates?.length??0,dependencyEdges:sourceIntelligence.protocolTopology?.dependencyEdges?.length??0},projectReadiness:{deploymentFiles:projectReadiness.deploymentAndConfiguration.deploymentFiles.length,testFiles:projectReadiness.testingAndToolingReadiness.testFiles.length,harnessFiles:projectReadiness.testingAndToolingReadiness.harnessFiles.length,deployabilityRisks:projectReadiness.bytecodeAndGasEvidence.deployabilityRisks.length},deployConfigExecution:{status:deployConfigExecution.status,attempts:deployConfigExecution.attempts.length,gaps:deployConfigExecution.gaps.length},outputs:files.map(([name])=>name)},null,2)+'\n');
 }
 
