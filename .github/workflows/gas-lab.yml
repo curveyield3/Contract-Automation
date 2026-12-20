@@ -1,0 +1,64 @@
+name: Gas Lab Ethereum Fork
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths: ['github-native-sim/gas-lab/requests/*/request.json']
+  workflow_dispatch:
+    inputs:
+      request_path:
+        type: string
+        required: true
+        description: 'Path on main: github-native-sim/gas-lab/requests/<id>/request.json'
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: gas-lab-ethereum
+  cancel-in-progress: false
+jobs:
+  compare:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request_target' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf
+        with:
+          version: v1.5.1
+      - name: Read one authorized request as data only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GAS_LAB_MANUAL_PATH: ${{ inputs.request_path }}
+        run: |
+          mkdir -p gas-lab-evidence
+          python3 github-native-sim/gas-lab/intake.py "$RUNNER_TEMP/gas-lab-request.json" gas-lab-evidence/intake.json
+      - name: Compare both arms on the pinned local Ethereum fork
+        timeout-minutes: 4
+        env:
+          ARCHIVE_RPC: ${{ secrets.RPC_ETHEREUM }}
+        run: |
+          timeout --kill-after=5s 205s python3 github-native-sim/gas-lab/run.py "$RUNNER_TEMP/gas-lab-request.json" gas-lab-evidence
+      - name: Retain receipt or actionable failure
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          mkdir -p gas-lab-evidence
+          if [ ! -s gas-lab-evidence/status.json ]; then
+            printf '{"status":"BLOCKED","reason":"Run stopped before the benchmark receipt; inspect the first failing job step","job_status":"%s"}\n' "$JOB_STATUS" > gas-lab-evidence/status.json
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: gas-lab-evidence
+          path: gas-lab-evidence/
+          retention-days: 30
+          if-no-files-found: error
