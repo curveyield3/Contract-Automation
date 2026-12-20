@@ -4,6 +4,8 @@ from detect import validate_checklist, register, validate
 from pathlib import Path
 import tempfile
 import json
+import zipfile
+import hashlib
 
 class Tests(unittest.TestCase):
     def setUp(self):
@@ -44,6 +46,30 @@ class Tests(unittest.TestCase):
             a,b=register(results,w,["X.sol"],"x")
             self.assertEqual((len(a),len(b)),(1,1))
             self.assertEqual(a[0]["default"],"MUST_TEST_UNLESS_PROVEN_EXCLUSION")
+    def test_raw_artifact_rejects_invented_gas(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            artifact=root/"evidence.zip"
+            v=self.receipts["variant-a/f"]
+            s={"baseline":"1"*64,"candidate":"2"*64}
+            target="0x"+"3"*40
+            rows=[{"fork":{"chain_id":1,"hash":"0x"+"4"*64,"number":23000000}},
+                  {"identity":{"source_sha256":s}}]
+            for arm,gas in [("baseline",100030),("candidate",100001)]:
+                receipt={"to":target,"status":"0x1","gasUsed":hex(gas),"transactionHash":arm}
+                rows.append({"case":"small","arm":arm,"row":{"op":"f","function":"f()",
+                    "gas":gas,"method":"FORK_MINED","expect":"success","receipt":receipt,"receipt_id":arm}})
+            with zipfile.ZipFile(artifact,"w") as z:
+                z.writestr("status.json",json.dumps({"status":"MEASURED_SHARD"}))
+                z.writestr("observations.jsonl","\n".join(map(json.dumps,rows)))
+            v.update(artifact_path=artifact.name,artifact_sha256=hashlib.sha256(artifact.read_bytes()).hexdigest(),
+                baseline_source_sha256=s["baseline"],candidate_source_sha256=s["candidate"],
+                function="f()",target=target,fork_block=23000000,fork_hash="0x"+"4"*64,
+                baseline_gas=100030,candidate_gas=100001)
+            self.assertEqual(validate_checklist(self.src,self.rows,self.receipts,root)["signals"],2)
+            v["candidate_gas"]=99999
+            with self.assertRaisesRegex(ValueError,"Claimed gas differs"):
+                validate_checklist(self.src,self.rows,self.receipts,root)
     def test_requests(self):
         q=json.loads(Path(__file__).with_name("fixture.json").read_text())
         validate(q)

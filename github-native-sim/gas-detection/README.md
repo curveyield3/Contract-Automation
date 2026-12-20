@@ -1,6 +1,6 @@
 # CurveYield Gas Detection
 
-Start with the [Gas Lab Ethereum fork baseline](../../.github/workflows/gas-lab.yml).
+Start with the [Gas Lab Ethereum fork baseline](https://github.com/curveyield3/Contract-Automation/actions/workflows/gas-lab.yml).
 Then run this separate static discovery job; **do not** use its findings as benchmark
 results or as the full candidate census. Slither, Solhint and Wake only; no Semgrep,
 no transaction broadcast, no archive secrets, no source-defined build hooks.
@@ -22,7 +22,7 @@ Gas Lab's manual IR/trace path; never call them scanner-covered.
    For a private project run the identical pinned commands in its authorized
    checkout and retain evidence privately. The workflow consumes JSON, not
    project code, shell hooks or remote package manifests.
-3. In [Actions → CurveYield Gas Detection](../../actions/workflows/gas-detection.yml)
+3. In [Actions → CurveYield Gas Detection](https://github.com/curveyield3/Contract-Automation/actions/workflows/gas-detection.yml)
    select **Run workflow**, branch **main**, set **source_commit** to the request
    commit and **request** to the lowercase slug. CLI:
    `gh workflow run gas-detection.yml --repo curveyield3/Contract-Automation --ref main -f source_commit=<full-sha> -f request=<slug>`.
@@ -81,12 +81,20 @@ and document the explicit comparison separately.
 Copy `triage-template.json` and populate every row. For BENCHMARK, `cases`
 contains keys into a JSON fork index: each key maps to
 `{"signal_ids":["GD-…"],"method":"FORK_MINED","run_url":"https://github.com/curveyield3/Contract-Automation/actions/runs/<id>","artifact_sha256":"<64 lowercase hex>","case":"<case id>","operation":"<op id>"}`.
-Don't change the generated register. Run:
+For each cited case also supply the relative local `artifact_path` (ZIP, within
+the fork-index directory), `fork_block`, `fork_hash`, `baseline_source_sha256`,
+`candidate_source_sha256`, `target`, exact `function` signature, and
+`baseline_gas`/`candidate_gas`. A losing test is valid evidence; invented or
+misbound gas is not. For example, an experiment that changes only compiler
+configuration must hash the reproducible build package including that changed
+configuration, not just a source file. Don't change the generated register. Run:
 `python3 github-native-sim/gas-detection/detect.py check candidate-register.json triage.json fork-index.json`.
-That guard checks completeness and citation shape, **not** GitHub provenance or
-the correctness of a gas bound. Independently fetch/reconcile the raw receipts
-through Gas Lab's evidence verifier, verify below-threshold proof, and retain
-the reviewer disposition on every exclusion. No final closure with open rows,
+The guard checks coverage of register IDs and reconciles cited successful
+benchmark cases against the hashed raw paired ZIP, but does not authenticate
+GitHub, decide workload completeness or prove a gas bound. Independently fetch
+and reconcile provenance, verify below-threshold proof, and retain a reviewed
+disposition on every exclusion. Use the full Gas Lab verifier for final coverage
+and separately retain negative-path evidence. No final closure with open rows,
 missing receipt reconciliation, or unverified exclusions. Scanner silence
 doesn't excuse the rest of Gas Lab's call/storage/logic/system/trace census.
 

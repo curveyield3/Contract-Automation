@@ -2,6 +2,7 @@
 """Solidity gas signals; neither a security scan nor a gas benchmark."""
 import concurrent.futures
 import hashlib
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
 ROOT = Path(__file__).resolve().parent
 RULES = {
@@ -33,12 +35,12 @@ def digest(b):
 def write(path, value):
     path.write_text(json.dumps(value, sort_keys=True, indent=2) + "\n")
 
-def run_command(args, cwd, raw, name, seconds=45, data=None):
+def run_command(args, cwd, raw, name, seconds=45, data=None, env=None):
     start = time.monotonic()
     with (raw / (name + ".stdout")).open("wb") as stdout, (raw / (name + ".stderr")).open("wb") as stderr:
         try:
             code = subprocess.run(args, cwd=cwd, input=data, stdout=stdout, stderr=stderr,
-                                  timeout=seconds, check=False).returncode
+                                  timeout=seconds, check=False, env=env).returncode
         except subprocess.TimeoutExpired:
             code = 124
         except OSError as e:
@@ -141,7 +143,7 @@ def find_detectors(tool, out, work, q):
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
             return [r for rows in ex.map(scan,enumerate(q["scope"])) for r in rows]
     if tool == "solhint":
-        args=["solhint","-c","solhint.json","-f","json","--max-warnings","100000",*q["scope"]]
+        args=["solhint","--disc","-c","solhint.json","-f","json","--max-warnings","100000",*q["scope"]]
         require(run_command(args,work,out,tool,22)==0,"Solhint exit/timeout; inspect stdout/stderr")
         r=json.loads((out/"solhint.stdout").read_text())
         require(isinstance(r,list) and not any(x.get("severity") == "Error" or x.get("fatal") for x in r),
@@ -155,7 +157,7 @@ def find_detectors(tool, out, work, q):
         args += ["--remapping",remap]
     for rule in RULES[tool].split():
         args += ["--only",rule]
-    require(run_command(args+["all"],work,out,tool,37)==0,"Wake exit/timeout; inspect Wake stdout/stderr")
+    require(run_command(args+["all"],work,out,tool,37,env={**os.environ,"GITHUB_WORKSPACE":str(work)})==0,"Wake exit/timeout; inspect Wake stdout/stderr")
     report=work/"wake-detections.sarif"
     (out/"wake.sarif").write_bytes(report.read_bytes())
     r=json.loads(report.read_text())
@@ -245,9 +247,54 @@ def run(out):
     print(json.dumps(report))
     return 1 if failure else 0
 
-def validate_checklist(source, dispositions, receipts):
+
+def verify_measurement(v, index_root, cache):
+    """Reconcile a cited candidate test with its archived paired fork artifact."""
+    path=(index_root/v["artifact_path"]).resolve()
+    require(path.is_relative_to(index_root) and path.is_file() and path.stat().st_size<=20_000_000,
+            "Missing or out-of-bounds fork artifact")
+    if path not in cache:
+        raw=path.read_bytes()
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            names=z.namelist()
+            require(len(names)==len(set(names)) and sum(x.file_size for x in z.infolist())<=25_000_000,
+                    "Duplicate or oversized fork artifact")
+            status=json.loads(z.read("status.json"))
+            require(status["status"]=="MEASURED_SHARD","Fork artifact did not complete measurement")
+            lines=[json.loads(x) for x in z.read("observations.jsonl").splitlines()]
+            cache[path]=(digest(raw),lines)
+    sha,lines=cache[path]
+    require(sha==v["artifact_sha256"],"Fork artifact SHA-256 mismatch")
+    forks=[x["fork"] for x in lines if "fork" in x]
+    require(len(forks)==1 and forks[0]["chain_id"]==1 and forks[0]["hash"]==v["fork_hash"]
+            and forks[0]["number"]==v["fork_block"],"Fork block/hash differs")
+    identity=[x["identity"]["source_sha256"] for x in lines if "identity" in x]
+    sources={k:v[k+"_source_sha256"] for k in ("baseline","candidate")}
+    require(len(identity)==1 and identity[0]==sources and sources["baseline"]!=sources["candidate"]
+            and all(re.fullmatch(H,x) for x in sources.values()),"Per-experiment source binding differs")
+    arms=[x for x in lines if x.get("case")==v["case"] and x.get("row",{}).get("op")==v["operation"]]
+    require(len(arms)==2 and {x["arm"] for x in arms}=={"baseline","candidate"},"Paired raw arms missing or duplicate")
+    paired={x["arm"]:x["row"] for x in arms}
+    for arm,row in paired.items():
+        require(row["method"]==v["method"] and row["function"]==v["function"] and
+                type(row["gas"]) is int and row["gas"]>=0 and row["expect"]=="success",
+                "Wrong method, function or measurement status")
+        if v["method"]=="FORK_MINED":
+            receipt=row["receipt"]
+            require(receipt["to"].lower()==v["target"].lower() and int(receipt["status"],16)==1
+                    and int(receipt["gasUsed"],16)==row["gas"] and receipt["transactionHash"]==row["receipt_id"],
+                    "Receipt target, status, identity or gas mismatch")
+        else:
+            require("receipt" not in row,"Read estimate cannot be represented as a mined receipt")
+    a,b=paired["baseline"],paired["candidate"]
+    require(all(a.get(field)==b.get(field) for field in ("before","after","output","logs","payer","mined_timestamp")),
+            "Paired raw observations differ")
+    require([a["gas"],b["gas"]]==[v["baseline_gas"],v["candidate_gas"]],"Claimed gas differs from raw arms")
+
+def validate_checklist(source, dispositions, receipts, index_root=None):
     """Structural admission; authentic receipts and mathematical bounds need review."""
     require(source["complete_scanner_coverage"] is True, "Incomplete detector coverage")
+    cache={}
     ids={x["id"] for x in source["signals"]}
     rows=dispositions["rows"]
     require(len(rows)==len(ids) and {x["id"] for x in rows}==ids,
@@ -269,6 +316,8 @@ def validate_checklist(source, dispositions, receipts):
                         and re.fullmatch(H,v.get("artifact_sha256","")) and v.get("run_url","").startswith(
                             "https://github.com/curveyield3/Contract-Automation/actions/runs/")
                         and v.get("operation") and v.get("case"),f"{tag}: missing matching fork measurement {ident}")
+                if index_root is not None:
+                    verify_measurement(v,index_root,cache)
         elif decision=="BELOW_THRESHOLD":
             bound=r.get("max_savings_gas")
             require(ev and type(bound) is int and 0 <= bound < SIGNIFICANCE
@@ -283,7 +332,7 @@ def validate_checklist(source, dispositions, receipts):
                     f"{tag}: duplicate does not resolve to a real tested or proven primary")
         else:
             raise ValueError(f"{tag}: unresolved; unknown savings require testing")
-    return {"result":"CHECKLIST_SHAPE_PASSED_REVIEW_RAW_PROOF","signals":len(ids)}
+    return {"result":"ARTIFACT_BYTES_RECONCILED_REVIEW_COVERAGE_AND_PROVENANCE" if index_root else "CHECKLIST_SHAPE_PASSED_REVIEW_RAW_PROOF","signals":len(ids)}
 
 if __name__=="__main__":
     if len(sys.argv)==3 and sys.argv[1]=="run":
@@ -292,8 +341,8 @@ if __name__=="__main__":
         sys.exit(run(out))
     if len(sys.argv)==5 and sys.argv[1]=="check":
         try:
-            print(json.dumps(validate_checklist(*(json.loads(Path(p).read_text()) for p in sys.argv[2:]))))
-        except (ValueError,KeyError,TypeError,OSError) as e:
+            print(json.dumps(validate_checklist(*(json.loads(Path(p).read_text()) for p in sys.argv[2:]), index_root=Path(sys.argv[4]).resolve().parent)))
+        except (ValueError,KeyError,TypeError,OSError,zipfile.BadZipFile) as e:
             sys.exit(f"BLOCKED: {e}")
     else:
         sys.exit("Use: detect.py run OUTPUT or detect.py check REGISTER TRIAGE FORK-INDEX")
