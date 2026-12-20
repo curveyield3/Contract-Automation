@@ -1,0 +1,57 @@
+name: BoostHub Ethereum fork compatibility
+on:
+  push:
+    branches: [qualification/boosthub-anchored-sp1]
+    paths: [.github/workflows/boosthub-fork-compat.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: foundry-rs/foundry-toolchain@v1
+        timeout-minutes: 2
+        with:
+          version: v1.5.1
+      - name: Compare native ancestry on freshly mined fork blocks
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          grep -E '^MemTotal:' /proc/meminfo | tee evidence/runner-memory.txt
+          anvil --version | tee evidence/anvil-version.txt
+          pin=26667823
+          expected=0x7fe7895275875741256c7d1e2582a18c540eeaf8ffbd07f3567504663db0989b
+          selected=
+          for endpoint in https://ethereum-rpc.publicnode.com https://eth.drpc.org https://eth.llamarpc.com; do
+            got="$(timeout 9s cast block "$pin" --rpc-url "$endpoint" --json 2>/dev/null | jq -r .hash || true)"
+            printf '%s %s\n' "$endpoint" "$got" | tee -a evidence/rpc-probes.txt
+            if [[ "$got" == "$expected" ]]; then selected="$endpoint"; break; fi
+          done
+          test -n "$selected"
+          anvil --hardfork prague --host 127.0.0.1 --port 8766 --chain-id 1 --fork-url "$selected" --fork-block-number "$pin" > evidence/anvil.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          url=http://127.0.0.1:8766
+          for _ in {1..15}; do if timeout 2s cast chain-id --rpc-url "$url"; then break; fi; sleep 1; done
+          [[ "$(timeout 6s cast chain-id --rpc-url "$url")" == 1 ]]
+          timeout 8s cast rpc evm_mine --rpc-url "$url"
+          terminal="$(timeout 8s cast block latest --rpc-url "$url" --json)"
+          timeout 8s cast rpc evm_mine --rpc-url "$url"
+          number="$(jq -r .number <<<$terminal)"
+          hash="$(jq -r .hash <<<$terminal)"
+          word="$(printf '0x%064x' "$((number))")"
+          set +e
+          actual="$(timeout 8s cast rpc eth_call "{\"to\":\"0x0000F90827F1C53a10cb7A02335B175320002935\",\"data\":\"$word\"}" latest --rpc-url "$url" 2> evidence/history-error.log | tr -d '"')"
+          exit_code=$?
+          set -e
+          jq -n --arg number "$number" --arg expected "$hash" --arg actual "$actual" --argjson exitCode "$exit_code" '{terminalBlock:$number,expected:$expected,actual:$actual,exitCode:$exitCode,matches:($expected==$actual),applicationProof:false,publicLedgerUpdated:false}' | tee evidence/result.json
+          [[ "$hash" == "$actual" ]]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        timeout-minutes: 1
+        with:
+          name: boosthub-fork-compatibility
+          path: evidence/
