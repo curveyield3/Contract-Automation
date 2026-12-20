@@ -1,0 +1,17 @@
+{
+  "schema": "curveyield-gas-detection/v1",
+  "compiler": "0.8.28",
+  "evm": "cancun",
+  "optimizer": true,
+  "runs": 200,
+  "via_ir": false,
+  "scope": [
+    "GasFixture.sol",
+    "Clean.sol"
+  ],
+  "sources": {
+    "GasFixture.sol": "// SPDX-License-Identifier: MIT\npragma solidity 0.8.28;\ncontract GasFixture {\n    uint256[] private roster;\n    uint256 private total;\n    function add(uint256 x) external { roster.push(x); }\n    function run() external {\n        require(roster.length != 0, \"empty fixture\");\n        for (uint256 i = 0; i < roster.length; i++) { total += roster[i]; }\n    }\n    function unused() internal pure returns (uint256) { return 13; }\n}\n",
+    "Clean.sol": "// SPDX-License-Identifier: MIT\npragma solidity 0.8.28;\nimport {Lib} from \"./Lib.sol\";\ncontract Clean { function ping() external pure returns (uint256 result) { return Lib.good(); } }\n",
+    "Lib.sol": "// SPDX-License-Identifier: MIT\npragma solidity 0.8.28;\nlibrary Lib { function good() internal pure returns (uint256 result) { return 7; } }\n"
+  }
+}
