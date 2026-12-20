@@ -1,0 +1,70 @@
+name: CurveYield Gas Detection
+on:
+  push:
+    branches: [gas-detection-v1]
+    paths:
+      - '.github/workflows/gas-detection.yml'
+      - 'github-native-sim/gas-detection/**'
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: Public same-repo source commit (full SHA); blank runs the fixture
+        type: string
+      request:
+        description: Name of the approved public request (no extension); blank runs the fixture
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: curveyield-gas-detection
+  cancel-in-progress: false
+jobs:
+  detect:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/gas-detection-v1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install pinned detector toolchain
+        timeout-minutes: 2
+        run: |
+          mkdir -p gas-detection-evidence
+          (
+            set -e
+            python3 -m venv "$RUNNER_TEMP/gasdet-slither"
+            python3 -m venv "$RUNNER_TEMP/gasdet-wake"
+            timeout 75s "$RUNNER_TEMP/gasdet-slither/bin/pip" install --disable-pip-version-check slither-analyzer==0.11.6 >gas-detection-evidence/install-slither.log 2>&1 & slither=$!
+            timeout 75s "$RUNNER_TEMP/gasdet-wake/bin/pip" install --disable-pip-version-check eth-wake==4.22.1 >gas-detection-evidence/install-wake.log 2>&1 & wake=$!
+            timeout 75s npm install --prefix "$RUNNER_TEMP/gasdet-js" --no-audit --no-fund --ignore-scripts solhint@5.1.0 >gas-detection-evidence/install-solhint.log 2>&1 & solhint=$!
+            s=0; w=0; l=0
+            wait "$slither" || s=$?
+            wait "$wake" || w=$?
+            wait "$solhint" || l=$?
+            printf 'slither=%s wake=%s solhint=%s\n' "$s" "$w" "$l"
+            test "$s/$w/$l" = "0/0/0"
+          ) 2>&1 | tee gas-detection-evidence/install.log
+      - name: Check candidate admission fixtures
+        run: python3 -m unittest discover -s github-native-sim/gas-detection -p 'test_checklist.py' -v
+      - name: Generate candidate register and mandatory measurement checklist
+        timeout-minutes: 2
+        env:
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          REQUEST_NAME: ${{ inputs.request }}
+        run: |
+          export PATH="$RUNNER_TEMP/gasdet-slither/bin:$RUNNER_TEMP/gasdet-wake/bin:$RUNNER_TEMP/gasdet-js/node_modules/.bin:$PATH"
+          export PYTHONUNBUFFERED=1
+          timeout --kill-after=5s 110s python3 github-native-sim/gas-detection/detect.py run gas-detection-evidence
+      - name: Preserve an explicit blocked status if startup did not finish
+        if: always()
+        run: |
+          mkdir -p gas-detection-evidence
+          test -s gas-detection-evidence/status.json || printf '{"status":"BLOCKED","reason":"Tool setup or checklist verification failed; inspect install logs and first failing step"}\n' > gas-detection-evidence/status.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: gas-detection-evidence
+          path: gas-detection-evidence/
+          if-no-files-found: error
+          retention-days: 30
