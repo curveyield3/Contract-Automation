@@ -22,8 +22,15 @@ def gh(endpoint):
         raise ValueError("GitHub API read failed for the PR file list or request blob") from None
 
 def intake(event, name, repo, default_sha, manual_path, fetch):
-    if name == "pull_request_target":
-        p = event["pull_request"]
+    if name == "issue_comment":
+        require("pull_request" in event["issue"], "Command must be on a pull request")
+        comment = event["comment"]
+        require(comment["author_association"] in {"OWNER","MEMBER","COLLABORATOR"}, "Commenter is not an authorized collaborator")
+        command = re.fullmatch(r"/gas-lab run ([a-f0-9]{40})\s*", comment["body"])
+        require(command, "Expected /gas-lab run <immutable PR head SHA>")
+        number = event["issue"]["number"]
+        p = fetch(f"repos/{repo}/pulls/{number}")
+        require(p["state"] == "open" and p["head"]["sha"] == command.group(1), "PR is closed or head has changed")
         require(p["base"]["repo"]["full_name"] == repo and p["base"]["ref"] == "main", "Wrong base")
         require(p["head"]["repo"]["full_name"] == repo, "Fork PRs cannot run this workflow")
         require(p["author_association"] in {"OWNER","MEMBER","COLLABORATOR"}, "Request creator is not an authorized collaborator")
@@ -41,7 +48,7 @@ def intake(event, name, repo, default_sha, manual_path, fetch):
     require(obj.get("type") == "file" and obj.get("encoding") == "base64" and obj.get("path") == path, "Not a regular request document")
     data = base64.b64decode(obj["content"])
     require(0 < len(data) <= LIMIT, "Request exceeds size limit or is empty")
-    if name == "pull_request_target":
+    if name == "issue_comment":
         require(obj.get("sha") == rows[0]["sha"], "PR changed during intake; retry exact revision")
     return data, {"path":path,"request_commit":sha,"request_sha256":hashlib.sha256(data).hexdigest()}
 
