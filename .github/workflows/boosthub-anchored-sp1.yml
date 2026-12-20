@@ -1,0 +1,243 @@
+name: BoostHub anchored Ethereum proof qualification
+on:
+  push:
+    branches: [qualification/boosthub-anchored-sp1]
+    paths: ["qualification/boosthub-anchored/**", ".github/workflows/boosthub-anchored-sp1.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: boosthub-anchored-sp1
+  cancel-in-progress: false
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 34
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [capture, proof]
+    env:
+      BOOSTHUB_ROOT: ${{ github.workspace }}/qualification/boosthub-anchored
+      EVIDENCE: ${{ github.workspace }}/boosthub-evidence
+      SP1_PROVER: cpu
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+      - name: Record source and effective resources
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          git rev-parse HEAD | tee "$EVIDENCE/source-commit.txt"
+          mem="$(awk '/MemTotal:/ {print $2}' /proc/meminfo)"
+          if [[ -r /sys/fs/cgroup/memory.max ]]; then
+            cgroup="$(cat /sys/fs/cgroup/memory.max)"
+            if [[ "$cgroup" =~ ^[0-9]+$ ]] && ((cgroup/1024 < mem)); then mem="$((cgroup/1024))"; fi
+          fi
+          printf '%s\n' "$mem" | tee "$EVIDENCE/memory-kib.txt"
+          printf 'BOOSTHUB_MEM=%s\n' "$mem" >> "$GITHUB_ENV"
+          df -h "$GITHUB_WORKSPACE" | tee "$EVIDENCE/disk.txt"
+          if [[ "${{ matrix.lane }}" == proof ]]; then ((mem >= 16000000)); fi
+      - uses: actions/setup-node@v4
+        timeout-minutes: 2
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        timeout-minutes: 2
+        with:
+          python-version: "3.12"
+      - uses: foundry-rs/foundry-toolchain@v1
+        timeout-minutes: 2
+        with:
+          version: v1.5.1
+      - name: Install pinned Vyper
+        timeout-minutes: 2
+        run: timeout -k 5s 75s python -m pip install --disable-pip-version-check vyper==0.3.10
+      - name: Set up workflow-native heartbeat logging
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/proof-ci-heartbeat.sh" <<'BASH'
+          run_bounded() {
+            local label="$1" limit="$2" pid reader logfile status=0
+            local idle="${PROOF_IDLE_SECONDS:-240}" poll="${PROOF_POLL_SECONDS:-2}"
+            local last="$SECONDS" last_heartbeat="$SECONDS" now snapshot previous=''
+            local started="$SECONDS" reason=success oom_before=0 oom_after=0
+            if [[ -r /sys/fs/cgroup/memory.events ]]; then
+              oom_before="$(awk '$1=="oom_kill"{print $2}' /sys/fs/cgroup/memory.events)"
+            fi
+            shift 2
+            logfile="$(mktemp "$RUNNER_TEMP/proof-stage.XXXXXX")"
+            printf '[%s] %s started (hard limit %s; idle limit %ss)\n' "$(date -u +%T)" "$label" "$limit" "$idle"
+            set +m
+            setsid timeout --verbose --foreground --kill-after=5s "$limit" "$@" >"$logfile" 2>&1 &
+            pid=$!
+            tail -n +1 -s .2 --pid="$pid" -f "$logfile" &
+            reader=$!
+            while kill -0 "$pid" 2>/dev/null; do
+              now="$SECONDS"
+              snapshot="$(stat -c %s "$logfile");$(ps --sid "$pid" -o pid=,cputimes= || true)"
+              if [[ "$snapshot" != "$previous" ]]; then
+                previous="$snapshot"
+                last="$now"
+                if ((now - last_heartbeat >= 30)); then
+                  printf '[%s] %s: output or CPU activity observed\n' "$(date -u +%T)" "$label"
+                  last_heartbeat="$now"
+                fi
+              elif ((now - last >= idle)); then
+                printf '::error::%s stopped after %ss without output or CPU activity\n' "$label" "$idle" >&2
+                kill -TERM -- "-$pid" 2>/dev/null || true
+                sleep "${PROOF_KILL_GRACE_SECONDS:-5}"
+                kill -KILL -- "-$pid" 2>/dev/null || true
+                status=124
+                reason=idle
+                break
+              fi
+              sleep "$poll"
+            done
+            local child_status=0
+            wait "$pid" || child_status=$?
+            # Stop descendants left behind by a hard deadline or early command failure.
+            kill -TERM -- "-$pid" 2>/dev/null || true
+            if ((status == 0)); then status="$child_status"; fi
+            wait "$reader" || true
+            if [[ -r /sys/fs/cgroup/memory.events ]]; then
+              oom_after="$(awk '$1=="oom_kill"{print $2}' /sys/fs/cgroup/memory.events)"
+            fi
+            if [[ "$reason" != idle ]]; then
+              if ((oom_after > oom_before)); then reason=oom-kill
+              elif ((status == 124)); then reason=hard-deadline
+              elif ((status != 0)); then reason=command-failed
+              fi
+            fi
+            mkdir -p "$GITHUB_WORKSPACE/fork-evidence"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$status" "$reason" "$((SECONDS-started))" "$limit" "$idle" "$((oom_after-oom_before))" >> "$GITHUB_WORKSPACE/fork-evidence/stage-diagnostics.tsv"
+            if ((status != 0)); then
+              printf '::error title=%s::reason=%s exit=%s elapsed=%ss hard=%s idle=%ss oom_kills=%s\n' "$label" "$reason" "$status" "$((SECONDS-started))" "$limit" "$idle" "$((oom_after-oom_before))"
+            fi
+            rm -f "$logfile"
+            printf '[%s] %s finished (exit %s)\n' "$(date -u +%T)" "$label" "$status"
+            return "$status"
+          }
+          BASH
+      - name: Build, capture, and check real fork history without proving
+        if: matrix.lane == 'capture'
+        timeout-minutes: 5
+        run: |
+          source "$RUNNER_TEMP/proof-ci-heartbeat.sh"
+          run_bounded fork-capture 275s bash "$BOOSTHUB_ROOT/proof/fork.sh" | tee "$EVIDENCE/capture-stage.log"
+      - uses: actions/checkout@v4
+        if: matrix.lane == 'proof'
+        timeout-minutes: 2
+        with:
+          repository: succinctlabs/sp1
+          ref: d83ed91f96701209613720708f36ffce0e98ed33
+          path: sp1-upstream
+          persist-credentials: false
+      - name: Install official SP1 v6.10.0
+        if: matrix.lane == 'proof'
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          timeout -k 5s 55s rustup toolchain install 1.94.1 --profile minimal
+          (cd sp1-upstream/sp1up; timeout -k 5s 105s bash sp1up --version v6.10.0) 2>&1 | tee "$EVIDENCE/sp1-install.log"
+          echo "$HOME/.sp1/bin" >> "$GITHUB_PATH"
+          timeout 20s "$HOME/.sp1/bin/cargo-prove" prove --version | tee "$EVIDENCE/sp1-version.txt"
+          grep -F '(d83ed91 ' "$EVIDENCE/sp1-version.txt"
+          if ! test -r /usr/include/google/protobuf/empty.proto; then
+            sudo timeout -k 5s 30s apt-get update -qq
+            sudo timeout -k 5s 30s apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+          fi
+          printf '%s\n' 'PROTOC=/usr/bin/protoc' 'PROTOC_INCLUDE=/usr/include' >> "$GITHUB_ENV"
+      - name: Freeze build cache key
+        id: identity
+        if: matrix.lane == 'proof'
+        timeout-minutes: 1
+        env:
+          DIGEST: ${{ hashFiles('qualification/boosthub-anchored/proof/**/Cargo.*', 'qualification/boosthub-anchored/proof/**/*.rs') }}
+        run: echo "stem=boosthub-sp1-v610-linux-${DIGEST}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+        id: cache
+        if: matrix.lane == 'proof'
+        timeout-minutes: 2
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+            qualification/boosthub-anchored/proof/sp1-fork/script/target
+            qualification/boosthub-anchored/proof/sp1-fork/program/target
+            qualification/boosthub-anchored/proof/alloy-preflight/target
+          key: ${{ steps.identity.outputs.stem }}-done
+          restore-keys: |
+            ${{ steps.identity.outputs.stem }}-checkpoint-
+      - name: Compile the pinned host and guest
+        id: compile
+        if: matrix.lane == 'proof'
+        timeout-minutes: 6
+        env:
+          CARGO_BUILD_JOBS: "4"
+          RESTORED: ${{ steps.cache.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/proof-ci-heartbeat.sh"
+          hard=300s; if [[ -n "$RESTORED" ]]; then hard=180s; fi
+          printf 'matched cache %s, bound %s\n' "${RESTORED:-miss}" "$hard" | tee "$EVIDENCE/build-cache.txt"
+          run_bounded sp1-compile "$hard" cargo +1.94.1 build --locked --release --manifest-path "$BOOSTHUB_ROOT/proof/sp1-fork/script/Cargo.toml" 2>&1 | tee "$EVIDENCE/sp1-build.log"
+      - name: Compile Alloy native replay
+        id: alloy
+        if: matrix.lane == 'proof'
+        timeout-minutes: 4
+        env:
+          CARGO_BUILD_JOBS: "4"
+        run: |
+          source "$RUNNER_TEMP/proof-ci-heartbeat.sh"
+          run_bounded alloy-build 195s cargo +1.94.1 build --locked --release --manifest-path "$BOOSTHUB_ROOT/proof/alloy-preflight/Cargo.toml" 2>&1 | tee "$EVIDENCE/alloy-build.log"
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        if: always() && matrix.lane == 'proof' && (steps.compile.outcome != 'skipped') && steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+            qualification/boosthub-anchored/proof/sp1-fork/script/target
+            qualification/boosthub-anchored/proof/sp1-fork/program/target
+            qualification/boosthub-anchored/proof/alloy-preflight/target
+          key: ${{ steps.identity.outputs.stem }}-${{ (steps.compile.outcome == 'success' && steps.alloy.outcome == 'success') && 'done' || format('checkpoint-{0}-{1}', github.run_id, github.run_attempt) }}
+      - name: Bind the program key before deploying the fork
+        if: matrix.lane == 'proof'
+        timeout-minutes: 3
+        run: |
+          source "$RUNNER_TEMP/proof-ci-heartbeat.sh"
+          run_bounded program-key 130s "$BOOSTHUB_ROOT/proof/sp1-fork/script/target/release/curveyield-sp1-fork-script" key "$EVIDENCE/program-key.txt" 2>&1 | tee "$EVIDENCE/key-stage.log"
+          grep -E '^0x[0-9a-fA-F]{64}$' "$EVIDENCE/program-key.txt"
+          printf 'FORK_PROGRAM_VKEY=%s\n' "$(cat "$EVIDENCE/program-key.txt")" >> "$GITHUB_ENV"
+      - name: Prove and settle on the same isolated fork
+        if: matrix.lane == 'proof'
+        timeout-minutes: 16
+        env:
+          FORK_TIMEOUT: "800"
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/proof-ci-heartbeat.sh"
+          chmod +x "$BOOSTHUB_ROOT/proof/prove.sh"
+          export REVIEWED_FORK_PROVER="$BOOSTHUB_ROOT/proof/prove.sh"
+          run_bounded exact-fork-qualification 885s bash "$BOOSTHUB_ROOT/proof/fork.sh" 2>&1 | tee "$EVIDENCE/full-run.log"
+      - name: Retain source identity and durable results
+        if: always()
+        timeout-minutes: 1
+        run: |
+          mkdir -p "$EVIDENCE"
+          cd "$EVIDENCE"
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        timeout-minutes: 2
+        with:
+          name: boosthub-${{ matrix.lane }}-evidence
+          path: ${{ env.EVIDENCE }}/
+          retention-days: 14

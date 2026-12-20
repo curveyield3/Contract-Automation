@@ -1,0 +1,12 @@
+[package]
+name = "curveyield-sp1-fork-script"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+sp1-sdk = { version = "=6.10.0", features = ["blocking", "native-gnark"] }
+serde_json = "=1.0.149"
+hex = "=0.4.3"
+
+[build-dependencies]
+sp1-build = "=6.10.0"
