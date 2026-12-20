@@ -38,6 +38,8 @@ Gas Lab's manual IR/trace path; never call them scanner-covered.
 
 ## Candidate admission and measurement
 
+Use the [rule-by-rule low-impact guide](low-impact-triage.md) for all 18 enabled rules. It gives concrete no-op, sub-100 proof and mandatory-benchmark conditions, plus a copyable evidence card. A detector label is never a waiver.
+
 One disposition per detector ID, joined to the ordinary Gas Lab candidate ledger.
 Never rank by detector severity or assume a rule saves gas. For each flag,
 identify the **affected actual call path(s)** and reference the baseline trace,
