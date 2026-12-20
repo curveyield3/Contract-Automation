@@ -67,7 +67,12 @@ jobs:
         if: always()
         run: |
           mkdir -p gas-lab-form-receipt
-          python3 github-native-sim/gas-lab/form-verifier/publish.py gas-lab-form-receipt
+          if [ -f github-native-sim/gas-lab/form-verifier/publish.py ]; then
+            python3 github-native-sim/gas-lab/form-verifier/publish.py gas-lab-form-receipt
+          else
+            printf '%s\n' '{"schema":"curveyield-gas-lab-form/v1","status":"INPUT_ERROR","validation":"FORM_PARAMETERS_ONLY","evidence_reviewed":false,"audit_completion_certified":false,"issues":[{"field":"workflow.checkout","reason":"The trusted verifier could not be checked out.","next_action":"Inspect the failed checkout step and rerun this exact job after repository access is restored. Do not edit the form to fix a checkout failure."}]}' > gas-lab-form-receipt/status.json
+            printf '%s\n' 'INPUT_ERROR: The trusted verifier could not be checked out. Inspect the failed checkout step, then rerun the job without changing the form.' >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
