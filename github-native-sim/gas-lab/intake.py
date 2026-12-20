@@ -33,7 +33,8 @@ def intake(event, name, repo, default_sha, manual_path, fetch):
         require(p["state"] == "open" and p["head"]["sha"] == command.group(1), "PR is closed or head has changed")
         require(p["base"]["repo"]["full_name"] == repo and p["base"]["ref"] == "main", "Wrong base")
         require(p["head"]["repo"]["full_name"] == repo, "Fork PRs cannot run this workflow")
-        require(p["author_association"] in {"OWNER","MEMBER","COLLABORATOR"}, "Request creator is not an authorized collaborator")
+        # Authorization binds the trusted comment actor to the exact same-repo head.
+        # PR author_association is viewer-relative; never substitute it for event authority.
         require(p["changed_files"] == 1, "PR must contain exactly one request file")
         rows = fetch(f"repos/{repo}/pulls/{p['number']}/files?per_page=2")
         require(isinstance(rows, list) and len(rows) == 1, "PR changed-file list did not match")
