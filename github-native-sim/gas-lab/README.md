@@ -28,16 +28,19 @@ sign with a real key, or certify Gas Lab's full preservation/coverage gates.
    `github-native-sim/gas-lab/requests/<slug>/request.json`, with lowercase
    alphanumeric/hyphen slug of length 1–64. Open a PR to `main` from the
    same repo; do not merge a request PR. Its creator must be an owner,
-   member or collaborator. `opened`, `synchronize`, or `reopened` dispatches;
-   no label, workflow edit, private key, manual button or new workflow.
+   member or collaborator. An authorized owner, member or collaborator posts
+   exactly `/gas-lab run <full 40-character PR head SHA>` as a PR comment.
+   PR creation alone does not run anything. On any commit change, resolve the
+   new head and use a new command after checking single-flight; stale commands
+   are rejected. No label, workflow edit, private key or manual button.
    If GitHub skips the run on actor admission/event permissions, inspect
    the PR event; do not widen permissions or bypass actor admission.
 5. Find the run under the workflow above, filtered to
-   `pull_request_target`. This event's run SHA can be the base SHA rather
+    `issue_comment`. This event's run SHA is the trusted default-branch SHA rather
    than PR head; verify the artifact's `intake.json` matches the exact PR
    head commit and request SHA-256, not just the run SHA shown by Actions.
    Operator CLI, if already authorized:
-   `gh run list -R curveyield3/Contract-Automation --workflow gas-lab.yml --event pull_request_target --limit 20`;
+   `gh run list -R curveyield3/Contract-Automation --workflow gas-lab.yml --event issue_comment --limit 20`;
    `gh run view RUN_ID -R curveyield3/Contract-Automation`;
    `gh run download RUN_ID -R curveyield3/Contract-Automation -n gas-lab-evidence`.
    GitHub connector: fetch run jobs/logs/steps and artifact list, then
@@ -140,7 +143,7 @@ fork is not supported, the runner is blocked; don't substitute a different fork.
 
 ## Runner security model
 
-`pull_request_target` checks out only the protected base SHA and runs its
+`pull_request_target` checks out only the trusted default-branch event SHA and runs its
 pinned tools. It reads one immutable PR-head JSON blob through the GitHub API,
 not PR code, actions, scripts, URLs or packages. The archive RPC is for read
 access and local fork hydration; transaction methods are hardwired to
