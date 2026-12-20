@@ -157,7 +157,7 @@ def find_detectors(tool, out, work, q):
         args += ["--remapping",remap]
     for rule in RULES[tool].split():
         args += ["--only",rule]
-    require(run_command(args+["all"],work,out,tool,37,env={**os.environ,"GITHUB_WORKSPACE":str(work)})==0,"Wake exit/timeout; inspect Wake stdout/stderr")
+    require(run_command(args+["all"],work,out,tool,37,env={**os.environ,"GITHUB_WORKSPACE":str(work)}) in {0,3},"Wake exit/timeout; inspect Wake stdout/stderr")
     report=work/"wake-detections.sarif"
     (out/"wake.sarif").write_bytes(report.read_bytes())
     r=json.loads(report.read_text())
@@ -165,10 +165,13 @@ def find_detectors(tool, out, work, q):
     findings=[]
     for run in r["runs"]:
         rules=run["tool"]["driver"].get("rules",[])
-        active={d["id"] for d in rules}
+        active={d["id"] for component in [run["tool"]["driver"],*run["tool"].get("extensions",[])]
+                for d in component.get("rules",[])}
         require(set(RULES[tool].split()) <= active,"Wake report does not declare the requested rules")
         for x in run.get("results",[]):
-            rule=x["ruleId"] if "ruleId" in x else rules[x["ruleIndex"]]["id"]
+            rule=x.get("ruleId") or x.get("rule",{}).get("id")
+            if rule is None:
+                rule=rules[x["ruleIndex"]]["id"]
             locs=[y["physicalLocation"] for y in x.get("locations",[]) if "physicalLocation" in y]
             findings.append((rule,x["message"]["text"],[(y["artifactLocation"]["uri"],
                              y["region"]["startLine"]) for y in locs]))
