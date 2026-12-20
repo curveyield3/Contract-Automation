@@ -1,0 +1,64 @@
+{
+  "schema": "curveyield-gas-lab/v1",
+  "chain_id": 1,
+  "block": 23000000,
+  "block_hash": "0xe368c631c74a82c3043e6d44c4bef6e6139a6501b39c7700c2552554d10e6c3b",
+  "hardfork": "prague",
+  "live_code_sha256": {
+    "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48": "c1bcd4dc4f30c4dcf6c9fe462abeaf2efefc065dcb4dec74996e471f1ce219b4"
+  },
+  "variants": {
+    "baseline": {
+      "source_sha256": "c1bcd4dc4f30c4dcf6c9fe462abeaf2efefc065dcb4dec74996e471f1ce219b4"
+    },
+    "candidate": {
+      "source_sha256": "c1bcd4dc4f30c4dcf6c9fe462abeaf2efefc065dcb4dec74996e471f1ce219b4"
+    }
+  },
+  "cases": [
+    {
+      "id": "same-runtime-runner-smoke",
+      "steps": [
+        {
+          "id": "read",
+          "function": "decimals()",
+          "kind": "read",
+          "payer": "none",
+          "from": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+          "to": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+          "data": "0x313ce567",
+          "expect": "success",
+          "output": "0x0000000000000000000000000000000000000000000000000000000000000006"
+        },
+        {
+          "id": "mined-call",
+          "function": "decimals()",
+          "kind": "write",
+          "payer": "setup",
+          "from": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+          "to": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+          "data": "0x313ce567",
+          "expect": "success",
+          "before": [
+            {
+              "id": "usdc-decimals",
+              "kind": "call",
+              "address": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+              "data": "0x313ce567",
+              "equals": "0x0000000000000000000000000000000000000000000000000000000000000006"
+            }
+          ],
+          "after": [
+            {
+              "id": "usdc-decimals",
+              "kind": "call",
+              "address": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+              "data": "0x313ce567",
+              "equals": "0x0000000000000000000000000000000000000000000000000000000000000006"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
