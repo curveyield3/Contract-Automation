@@ -27,8 +27,7 @@ sign with a real key, or certify Gas Lab's full preservation/coverage gates.
    `gas-lab-request/<slug>`. Add **only** one regular file,
    `github-native-sim/gas-lab/requests/<slug>/request.json`, with lowercase
    alphanumeric/hyphen slug of length 1–64. Open a PR to `main` from the
-   same repo; do not merge a request PR. Its creator must be an owner,
-   member or collaborator. An authorized owner, member or collaborator posts
+   same repo; do not merge a request PR. An authorized owner, member or collaborator posts
    exactly `/gas-lab run <full 40-character PR head SHA>` as a PR comment.
    PR creation alone does not run anything. On any commit change, resolve the
    new head and use a new command after checking single-flight; stale commands
