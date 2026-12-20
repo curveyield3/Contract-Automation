@@ -1,0 +1,77 @@
+name: CurveYield Gas Lab Form Verifier
+on:
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      form_path:
+        required: true
+        type: string
+        description: 'Reviewed public form JSON path on main'
+  push:
+    branches: [gas-lab-form-verifier-v1]
+    paths:
+      - '.github/workflows/gas-lab-form-verifier.yml'
+      - 'github-native-sim/gas-lab/form-verifier/**'
+      - 'github-native-sim/gas-lab/forms/**'
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  self-test:
+    if: github.event_name == 'push' && !startsWith(github.event.head_commit.message, '[gas-lab-form] ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test approved rules and failure receipts
+        working-directory: github-native-sim/gas-lab/form-verifier
+        run: timeout --kill-after=3s 60s python3 -m unittest -v test_form
+  validate-form:
+    if: >-
+      github.repository == 'curveyield3/Contract-Automation' &&
+      (
+        (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+         startsWith(github.event.comment.body, '/gas-lab form ') &&
+         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+        (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[gas-lab-form] '))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out only the verifier revision, never a submission PR
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Intake exactly one pinned JSON form
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORM_REVIEWED_PATH: ${{ inputs.form_path }}
+        run: |
+          mkdir -p gas-lab-form-receipt
+          timeout --kill-after=3s 95s python3 github-native-sim/gas-lab/form-verifier/intake.py \
+            "$RUNNER_TEMP/gas-lab-form.json" "$RUNNER_TEMP/gas-lab-form-intake.json" gas-lab-form-receipt/status.json
+      - name: Check structure and approved parameters only
+        timeout-minutes: 1
+        run: |
+          timeout --kill-after=3s 25s python3 github-native-sim/gas-lab/form-verifier/form_gate.py \
+            "$RUNNER_TEMP/gas-lab-form.json" gas-lab-form-receipt/status.json \
+            --provenance "$RUNNER_TEMP/gas-lab-form-intake.json"
+      - name: Retain precise verdict and next actions
+        if: always()
+        run: |
+          mkdir -p gas-lab-form-receipt
+          python3 github-native-sim/gas-lab/form-verifier/publish.py gas-lab-form-receipt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: gas-lab-form-receipt
+          path: gas-lab-form-receipt/
+          retention-days: 30
+          if-no-files-found: error
