@@ -99,8 +99,10 @@ def initialize(out, work, q):
                     "outputSelection":{"*":{"*":["abi","evm.methodIdentifiers","evm.deployedBytecode","storageLayout"]}}}}
     write(out / "compiler-input.json", compiler)
     os.environ["SOLC_VERSION"] = q["compiler"]
-    require(run_command(["solc-select","install",q["compiler"]],work,out,"solc-install",20) == 0,
-            "Pinned compiler installation failed; inspect solc-install.stderr")
+    code=run_command(["solc","--version"],work,out,"solc-cache-probe",4)
+    if code != 0 or ("Version: "+q["compiler"]+"+") not in (out/"solc-cache-probe.stdout").read_text():
+        require(run_command(["solc-select","install",q["compiler"]],work,out,"solc-install",22) == 0,
+                "Pinned compiler installation failed; inspect solc-install.stderr")
     require(run_command(["solc","--version"],work,out,"solc-version",5) == 0 and
             ("Version: "+q["compiler"]+"+") in (out/"solc-version.stdout").read_text(),
             "Compiler version does not match the request")
@@ -136,10 +138,12 @@ def find_detectors(tool, out, work, q):
                 args += ["--solc-remaps", " ".join(q["remappings"])]
             require(run_command(args,work,out,name,24)==0, f"{name}: exit/timeout")
             r=json.loads(report.read_text())
-            require(r.get("success") is True and isinstance(r["results"]["detectors"],list),f"{name}: invalid JSON")
+            require(r.get("success") is True and isinstance(r["results"],dict),f"{name}: invalid JSON")
+            findings=r["results"].get("detectors",[])
+            require(isinstance(findings,list),f"{name}: invalid detector output")
             return [(x["check"],x["description"],[(e["source_mapping"]["filename_absolute"],
                       min(e["source_mapping"].get("lines") or [0])) for e in x["elements"]])
-                    for x in r["results"]["detectors"]]
+                    for x in findings]
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
             return [r for rows in ex.map(scan,enumerate(q["scope"])) for r in rows]
     if tool == "solhint":
