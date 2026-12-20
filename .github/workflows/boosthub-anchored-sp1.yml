@@ -126,6 +126,7 @@ jobs:
         if: matrix.lane == 'capture'
         timeout-minutes: 5
         run: |
+          set -euo pipefail
           source "$RUNNER_TEMP/proof-ci-heartbeat.sh"
           run_bounded fork-capture 275s bash "$BOOSTHUB_ROOT/proof/fork.sh" | tee "$EVIDENCE/capture-stage.log"
       - uses: actions/checkout@v4
@@ -241,3 +242,4 @@ jobs:
           name: boosthub-${{ matrix.lane }}-evidence
           path: ${{ env.EVIDENCE }}/
           retention-days: 14
+

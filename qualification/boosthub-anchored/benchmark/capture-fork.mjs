@@ -38,16 +38,13 @@ const d=async (name,args=[],gauge=false)=>{
 };
 const UNIT=10n**BigInt(await new Contract(want,['function decimals() view returns(uint8)'],p).decimals());
 const GROSS=100n*UNIT, PRINCIPAL=20n*UNIT, NEW_PRINCIPAL=10n*UNIT, BOUNTY=UNIT, FEE=10n*UNIT, NET=GROSS-2n*BOUNTY-FEE;
-const candidates=new Set();
-for(let from=pin.number-99;from<=pin.number;from+=10){
-  const logs=await p.getLogs({address:want,fromBlock:from,toBlock:Math.min(pin.number,from+9),topics:[id('Transfer(address,address,uint256)')]});
-  for(const log of logs){candidates.add(dataSlice(log.topics[1],12));candidates.add(dataSlice(log.topics[2],12));}
-}
-let donor;
-for(const a of [...candidates].reverse()){
-  if(a!==ZeroAddress && a.toLowerCase()!==ga.target.toLowerCase() && await W.balanceOf(a) >= GROSS+PRINCIPAL+NEW_PRINCIPAL+UNIT){donor=a;break;}
-}
-assert.ok(donor,'no independent Want donor in pinned transfer log samples');
+// This public address was the checked donor in the previous run at this exact
+// base block. Keep the live balance check and avoid an expensive log census.
+const donor='0x9008d19f58aabd9ed0d60971565aa8510560ab41';
+const required=GROSS+PRINCIPAL+NEW_PRINCIPAL+UNIT;
+const donorBalance=await W.balanceOf(donor);
+record('fork-funding-prestate.jsonl',{pin:pin.number,pinHash:pin.hash,token:want,donor,available:donorBalance,required});
+assert.ok(donorBalance>=required,'pinned public fork donor has insufficient Want');
 await p.send('anvil_setBalance',[donor,toBeHex(10n**20n)]);
 await p.send('anvil_impersonateAccount',[donor]);
 const funding=new JsonRpcSigner(p,donor);
