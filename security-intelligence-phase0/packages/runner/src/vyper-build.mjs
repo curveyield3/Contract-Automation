@@ -63,9 +63,23 @@ export async function compileVyperSources({
   const sources = await collectVyperSourceFiles(projectRoot, fsApi);
   if (sources.length === 0) throw new Error('Exact Vyper compiler requested but no .vy sources were found under contracts');
 
-  const installArgs = ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', `vyper==${compiler.version}`];
-  const install = await runCommand({ command: 'python3', args: installArgs, cwd: projectRoot });
-  await requireSuccess(install, `Exact Vyper ${compiler.version} installation failed`);
+  // Standalone source-preflight installs exact compiler environments before
+  // source admission. Do not fetch or install anything from the isolated runtime.
+  if (process.env.SECURITY_PREFLIGHT_OFFLINE_COMPILERS === '1' && process.env.SECURITY_PREFLIGHT_LOCAL_ARCHIVE) {
+    if (!/^\d+\.\d+\.\d+$/.test(compiler.version)) throw new Error('Invalid exact Vyper version');
+    const prepared = JSON.parse(await fsApi.readFile('/opt/preflight/toolchain-status.json', 'utf8'));
+    const entry = (prepared.vyper ?? []).find(item => item.version === compiler.version);
+    if (entry?.status !== 'PREPARED') throw new Error('Exact prepared Vyper compiler unavailable: ' + compiler.version);
+    const executable = path.join('/opt/preflight/vyper-envs', compiler.version, 'bin', 'vyper');
+    await fsApi.access(executable);
+    // The existing trusted /usr/local/bin/vyper wrapper selects this preinstalled
+    // compiler. Keep that exact selection for subsequent source/AST collection.
+    process.env.SECURITY_PREFLIGHT_VYPER_VERSION = compiler.version;
+  } else {
+    const installArgs = ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', `vyper==${compiler.version}`];
+    const install = await runCommand({ command: 'python3', args: installArgs, cwd: projectRoot });
+    await requireSuccess(install, `Exact Vyper ${compiler.version} installation failed`);
+  }
 
   const versionResult = await runCommand({ command: 'vyper', args: ['--version'], cwd: projectRoot });
   await requireSuccess(versionResult, 'Vyper version probe failed');
