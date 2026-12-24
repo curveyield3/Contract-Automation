@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { runProcess } from '../../github-native-sim/src/execution.mjs';
+import { prepareExactVyperCompiler } from './vyper-build.mjs';
 
 const HARDHAT_CONFIGS = [
   'hardhat.config.js',
@@ -297,16 +298,8 @@ function commandFailure(message, result) {
   return error;
 }
 
-export async function compileRepoNativeHardhat({
-  projectRoot,
-  runCommand = runProcess,
-  fsApi = fs,
-  materializeVendorAdapter = materializeFrozenVendorRootAdapter
-}) {
-  const detected = await detectNativeBuild(projectRoot, { fsApi });
-  if (detected.system !== 'hardhat-native') throw new Error('Repository is not an admitted Hardhat native build');
-
-  if (process.env.SECURITY_PREFLIGHT_OFFLINE_COMPILERS === '1' && process.env.SECURITY_PREFLIGHT_LOCAL_ARCHIVE) {
+// Both native and embedded builds consume the same source-blind prepared lock.
+export async function reusePreparedLockedDependencies({projectRoot,fsApi=fs}) {
     // The standalone Docker build prepares locked dependencies before source admission.
     // Reuse that exact pinned install; the runtime is deliberately network-isolated.
     const root = '/opt/preflight';
@@ -353,6 +346,19 @@ export async function compileRepoNativeHardhat({
         await fsApi.symlink(source, destination);
       }
     }
+}
+
+export async function compileRepoNativeHardhat({
+  projectRoot,
+  runCommand = runProcess,
+  fsApi = fs,
+  materializeVendorAdapter = materializeFrozenVendorRootAdapter
+}) {
+  const detected = await detectNativeBuild(projectRoot, { fsApi });
+  if (detected.system !== 'hardhat-native') throw new Error('Repository is not an admitted Hardhat native build');
+
+  if (process.env.SECURITY_PREFLIGHT_OFFLINE_COMPILERS === '1' && process.env.SECURITY_PREFLIGHT_LOCAL_ARCHIVE) {
+    await reusePreparedLockedDependencies({projectRoot,fsApi});
   } else {
     const install = await runCommand({
       command: 'npm',
@@ -577,11 +583,7 @@ export async function compileRepoNativeFoundry({projectRoot,runCommand=runProces
   if(vyperPragmas.size>1)throw new Error('Conflicting exact Vyper compiler versions in Foundry source tree');
   if(vyperPragmas.size===1){
     const version=[...vyperPragmas][0];
-    const install=await runCommand({command:'python3',args:['-m','pip','install','--disable-pip-version-check','--no-input',`vyper==${version}`],cwd:projectRoot});
-    if(install?.exitCode!==0)throw new Error('Exact source-bound Vyper installation failed: '+String(install?.stderr??install?.stdout??'').slice(-2000));
-    const probe=await runCommand({command:'vyper',args:['--version'],cwd:projectRoot});
-    if(probe?.exitCode!==0||!String(probe?.stdout??'').trim().startsWith(version))
-      throw new Error('Installed Vyper version does not match source pragma '+version);
+    await prepareExactVyperCompiler({projectRoot,version,runCommand,fsApi});
     dependencyInstall.push({package:'vyper',version,resolution:'SOURCE_PRAGMA',isolatedRunnerOnly:true});
   }
   // Keep script/ and test/ in the frozen source and readiness inventory, but

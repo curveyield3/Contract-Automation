@@ -367,7 +367,7 @@ async function runExactVyperAstStaticV1({projectRoot,unit,sourceName}){
     throw new Error('Vyper AST structural inventory incomplete: '+sourceName);
   for(const call of sensitiveCalls)if(call.line<1)throw new Error('Unanchored Vyper sensitive call: '+call.call);
   return{
-    analyzer:'vyper-0.4.3-compiler-ast-inventory-v1',
+    analyzer:`vyper-${version}-compiler-ast-inventory-v1`,
     engine:'vyper-cli',
     slitherCompatible:false,
     sourceName,compilerVersion:version,
@@ -375,7 +375,7 @@ async function runExactVyperAstStaticV1({projectRoot,unit,sourceName}){
     astSha256:sha256(Buffer.from(JSON.stringify(root),'utf8')),
     nodeCount,functions,externalEntryPoints,sensitiveCalls,stateWrites,
     reviewRequired:true,
-    limitations:['Slither 0.11.6 Vyper 0.4.3 semantic detectors are unavailable; source-anchored AST structural surfaces are retained for required Phase 4–6 semantic review.']
+    limitations:[`Vyper ${version} is represented by compiler AST structural evidence, not Slither semantic detector coverage; source-anchored AST surfaces are retained for required Phase 4–6 semantic review.`]
   };
 }
 async function runSlitherExport({projectRoot,build,sourceCommit}){

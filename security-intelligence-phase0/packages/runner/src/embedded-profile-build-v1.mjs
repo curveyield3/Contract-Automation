@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { runProcess } from '../../github-native-sim/src/execution.mjs';
 import { contractArtifactMap } from './compiler.mjs';
+import { reusePreparedLockedDependencies } from './native-build.mjs';
 
 const EMBEDDED_PROFILE_FILES = Object.freeze([
   ['tooling','lib','compileSolc.mjs'],
@@ -101,16 +102,20 @@ export async function compileRepoEmbeddedProfiles({
   const detected=await detectEmbeddedProfileBuild(projectRoot,{fsApi});
   if(detected.system!=='embedded-profile-native')throw new Error('Repository is not an admitted embedded-profile build');
 
-  const install=await runCommand({
-    command:'npm',
-    args:['ci','--ignore-scripts','--no-audit','--no-fund'],
-    cwd:projectRoot
-  });
-  if(!install||install.exitCode!==0){
-    const error=new Error('Embedded-profile locked dependency installation failed');
-    error.code='embedded_profile_dependency_install_failed';
-    error.result={exitCode:Number.isInteger(install?.exitCode)?install.exitCode:-1,stdout:String(install?.stdout??''),stderr:String(install?.stderr??'')};
-    throw error;
+  if(process.env.SECURITY_PREFLIGHT_OFFLINE_COMPILERS==='1'&&process.env.SECURITY_PREFLIGHT_LOCAL_ARCHIVE){
+    await reusePreparedLockedDependencies({projectRoot,fsApi});
+  }else{
+    const install=await runCommand({
+      command:'npm',
+      args:['ci','--ignore-scripts','--no-audit','--no-fund'],
+      cwd:projectRoot
+    });
+    if(!install||install.exitCode!==0){
+      const error=new Error('Embedded-profile locked dependency installation failed');
+      error.code='embedded_profile_dependency_install_failed';
+      error.result={exitCode:Number.isInteger(install?.exitCode)?install.exitCode:-1,stdout:String(install?.stdout??''),stderr:String(install?.stderr??'')};
+      throw error;
+    }
   }
 
   const deploymentUrl=pathToFileURL(path.join(projectRoot,...detected.deploymentSetModule.split('/'))).href;

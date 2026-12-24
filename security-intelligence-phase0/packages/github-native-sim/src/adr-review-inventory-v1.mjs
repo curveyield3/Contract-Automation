@@ -115,7 +115,7 @@ export async function buildReviewInventoryV1({projectRoot,build,campaign,slither
   // each alias; do not compile with a drifting solc or invent a second AST.
   // Canonical source retains the review contexts. Every alias gets an explicit
   // identity mapping and is only accepted after a byte-for-byte equality check.
-  // The admitted, pinned Vyper 0.4.3 compiler produced per-function AST
+  // The admitted, exact pinned Vyper compiler produced per-function AST
   // evidence. Bind every analyzer result to the exact ZIP source bytes before
   // converting it into review contexts. Never treat a text-only Vyper fallback
   // as a complete source-context inventory.
@@ -127,10 +127,18 @@ export async function buildReviewInventoryV1({projectRoot,build,campaign,slither
     if(!entry||!file.endsWith('.vy'))throw new Error('Unadmitted Vyper AST source: '+file);
     const digest=createHash('sha256').update(entry.bytes).digest('hex');
     if(digest!==analysis.sourceSha256)throw new Error('Vyper AST source hash mismatch: '+file);
-    if(analysis.compilerVersion!=='0.4.3'||analysis.slitherCompatible!==false||
+    // Bind the structural evidence to the admitted source's exact version AND
+    // its actual dedicated compiler unit; an arbitrary version label cannot pass.
+    const declared=entry.bytes.toString('utf8').match(/^\s*#\s*pragma\s+version\s+(\d+\.\d+\.\d+)\s*$/m)?.[1];
+    const unit=(build.compilationUnits??[]).find(u=>u.unitId===row.unitId&&
+      u.compilerPackage==='vyper-cli'&&u.sourceContents?.[file]===entry.bytes.toString('utf8'));
+    if(!declared||!unit||unit.compilerVersion!==declared||
+       analysis.compilerVersion!==declared||analysis.slitherCompatible!==false||
        !Array.isArray(analysis.functions)||analysis.functions.length===0||
+       !Array.isArray(analysis.externalEntryPoints)||analysis.externalEntryPoints.length===0||
+       !Number.isSafeInteger(analysis.nodeCount)||analysis.nodeCount<=0||
        !/^[0-9a-f]{64}$/.test(String(analysis.astSha256??'')))
-       throw new Error('Incomplete source-bound Vyper 0.4.3 AST evidence: '+file);
+       throw new Error('Incomplete or mismatched source-bound Vyper AST evidence: '+file);
     if(vyperAstBySource.has(file))throw new Error('Duplicate Vyper AST analysis: '+file);
     vyperAstBySource.set(file,analysis);
   }
@@ -200,11 +208,11 @@ export async function buildReviewInventoryV1({projectRoot,build,campaign,slither
     :{code:'DEPENDENCY_TIER_BY_PATH',path:'*',detail:'Dependency tier assigned by path convention (vendor/, lib/, node_modules/ at any depth); modified vendored code must be moved out of those folders to be reviewed as in-scope.'}];
   for(const [alias,canonical] of identicalVyperAliases)limitations.push({
     code:'BYTE_IDENTICAL_VYPER_AST_ALIAS',path:alias,
-    detail:'Source bytes exactly equal admitted '+canonical+'; source-bound Vyper 0.4.3 function AST contexts cover both source paths.'
+    detail:'Source bytes exactly equal admitted '+canonical+'; source-bound exact-version Vyper function AST contexts cover both source paths.'
   });
   for(const [file] of vyperAstBySource)limitations.push({
     code:'VYPER_AST_STRUCTURAL_STATIC_ONLY',path:file,
-    detail:'Exact Vyper 0.4.3 compiler AST provides line-anchored function, state-write and external-call contexts; Slither Vyper semantic detectors are unsupported and must be replaced by substantive Phase 4–6 manual/property review.'
+    detail:'Exact admitted-version Vyper compiler AST provides line-anchored function, state-write and external-call contexts; Slither Vyper semantic detectors are unsupported and must be replaced by substantive Phase 4–6 manual/property review.'
   });
   for(const [alias,canonical] of identicalSourceAliases)limitations.push({
     code:'BYTE_IDENTICAL_SOURCE_AST_ALIAS',path:alias,
