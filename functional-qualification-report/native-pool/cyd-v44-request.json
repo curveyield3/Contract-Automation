@@ -1,6 +1,6 @@
 {
   "schema": "curveyield-fixed-native-pool-fixture-v1",
-  "source_commit": "38f480a6c06f76e40bb2c3717fed2efd6b99230c",
-  "scope": "ordinary CYD/CYDx isolated pinned fork only",
-  "revision": "binary-git-object-retrieval"
+  "source_commit": "a09f488f8546fb2960e37e9817683e9e7ce88e00",
+  "scope": "ordinary CYD/CYDx isolated pinned fork and matched local bridge transport",
+  "revision": "owner-oracle-init-and-bridge"
 }
