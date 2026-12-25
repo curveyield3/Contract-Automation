@@ -9,3 +9,7 @@ This data-only companion to the functional evidence reporter plans an explicitly
 - No public transactions or arbitrary target selection.
 
 Run the synthetic planner unit tests with `node --test balanced-ordinary-schedule.test.cjs`. Invoke the exported `plan(manifest,{seed:20261225,target:1000})` from an approved local planning context; archive real manifests and receipts privately through the existing functional qualification evidence workflow.
+
+## Relevant reads only
+
+A transaction can declare approved `contextReads.preflight` and `contextReads.readback` descriptors. Each is retained directly on its corresponding planned transaction, including approved literal inputs, meaningful purpose, and role; contextual reads never contribute to the transaction count and are not independently randomized. Standalone read scenarios must be explicitly classified as one-time fixture initialization or metadata with fixed inputs, a stated purpose, and successful expected outcome. Unlinked reads are not admitted.
