@@ -1,6 +1,6 @@
 {
   "schema": "curveyield-fixed-native-pool-fixture-v1",
-  "source_commit": "e432ff0e8640c329fe7d2fa0b9fe897012e264b4",
-  "scope": "ordinary CYD/CYDx isolated pinned fork plus matched local bridge transport",
-  "revision": "fresh-fixture-only-EOAs-and-route-policy"
+  "source_commit": "47b9f9c6a1ca7bb3afc9b96c27d90a9b6707429e",
+  "scope": "ordinary CYD/CYDx isolated pinned fork and matched local bridge transport",
+  "revision": "permit-preflight-with-same-fixture-signer"
 }
