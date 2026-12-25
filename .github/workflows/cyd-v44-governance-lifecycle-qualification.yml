@@ -34,15 +34,15 @@ jobs:
           mkdir -p "$work"
           test "$(gh api repos/curveyield3/Audit-Controller --jq '.private')" = true
           base='Functional-Qualification-Reports/qualification-cyd-v44/source'
-          ref='e71f2ba9ae42e76656b9af19e95b3ecddf94785b'
+          ref='932ea55af5ab469b9a2937abd5eb2846ff9c769b'
           # Git object retrieval preserves binary archives; gh's text response conversion does not.
           gh auth setup-git >/dev/null
           gh repo clone curveyield3/Audit-Controller "$work/input-repo" -- --no-checkout --depth 1 --filter=blob:none > "$work/input-clone.log" 2>&1
           git -C "$work/input-repo" fetch --no-tags --depth=1 origin "$ref" > "$work/input-fetch.log" 2>&1
           git -C "$work/input-repo" show "$ref:$base/CurveYield-CYD-V44-Independent-Writer-Ledger.zip" > "$work/source.zip"
-          git -C "$work/input-repo" show "$ref:$base/CYD-V44-remaining-ordinary-routes-harness-r8.zip" > "$work/harness.zip"
+          git -C "$work/input-repo" show "$ref:$base/CYD-V44-final-ordinary-sidechain-harness-r9.zip" > "$work/harness.zip"
           cd "$work"
-          printf '%s\n' '7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534  source.zip' 'd47d2d481e5b2b5164b9c57b9a1a99997116d18521495047d46dd2c2d70f2c10  harness.zip' | sha256sum --check --quiet
+          printf '%s\n' '7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534  source.zip' 'abc452321cd04e56de32d7797b5591313a2d602128d0d1baeef6e911763e2572  harness.zip' | sha256sum --check --quiet
           python3 - <<'PY'
           import pathlib,zipfile
           for name,dest in [('source.zip','source'),('harness.zip','harness')]:
@@ -141,7 +141,7 @@ jobs:
               return v
           f=w/'result'/'functional-evidence.json'; status={'run_id':os.environ['GITHUB_RUN_ID'],'attempt':os.environ['GITHUB_RUN_ATTEMPT'],'fixture_only':True,'exit_code':int((w/'exit-code').read_text()) if (w/'exit-code').exists() else None,'evidence_present':f.exists()}
           if f.exists():
-              data=scrub(json.loads(f.read_text())); data['run']['scope']='Focused ordinary optional sidechain revenue claim and native V3 router fixture on an isolated pinned fork; only crosschain message transport simulated.'; (out/'functional-evidence.json').write_text(json.dumps(data,indent=2)+'\n');status['operation_count']=len(data.get('operations',[]));status['native_pools']=data['run'].get('native_pools')
+              data=scrub(json.loads(f.read_text())); data['run']['scope']='Focused ordinary final optional sidechain funded revenue claim on isolated pinned fork; only crosschain message transport simulated. Prior V3 and registry evidence retained.'; (out/'functional-evidence.json').write_text(json.dumps(data,indent=2)+'\n');status['operation_count']=len(data.get('operations',[]));status['native_pools']=data['run'].get('native_pools')
           for name in ['rpc-preflight.json','fork-cache-observation.json','fork-cache-restore.json','fork-cache-capture.json']:
               if (w/name).exists(): (out/name).write_text(json.dumps(scrub(json.loads((w/name).read_text())),indent=2)+'\n')
           if (w/'run.log').exists(): (out/'sanitized-run.log').write_text(sanitize((w/'run.log').read_text())[-50000:])

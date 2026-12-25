@@ -77,6 +77,9 @@ def main():
         if url and url in seen:
             results.append({"provider":label,"status":"DUPLICATE_ENDPOINT"});continue
         if url:seen.add(url)
+        if eligible and os.environ.get("DISCOVER_ALL_ARCHIVES")!="1":
+            results.append({"provider":label,"status":"NOT_NEEDED_FOR_THIS_RUN" if url else "NOT_CONFIGURED"})
+            continue
         row=probe(label,url);results.append(row)
         if row["status"]=="QUALIFIED_AT_PIN": eligible.append((label,url))
     # Public first for cost control; use the first independently authorized working provider.

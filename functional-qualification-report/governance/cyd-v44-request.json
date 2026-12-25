@@ -1,6 +1,6 @@
 {
   "schema": "curveyield-fixed-governance-fixture-v1",
-  "source_commit": "e71f2ba9ae42e76656b9af19e95b3ecddf94785b",
-  "scope": "ordinary optional reward route and actual V3 router fixture with simulated crosschain transport only; exact pinned fork",
-  "revision": "r8-remaining-route-writes"
+  "source_commit": "932ea55af5ab469b9a2937abd5eb2846ff9c769b",
+  "scope": "remaining ordinary funded sidechain claim only; prior real V3/registry results retained; verify pinned cache restore",
+  "revision": "r9-focused-claim-empty-argument-fix"
 }
