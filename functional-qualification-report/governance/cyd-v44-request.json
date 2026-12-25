@@ -1,6 +1,6 @@
 {
   "schema": "curveyield-fixed-governance-fixture-v1",
-  "source_commit": "2a9d1ad85c89c78fc458fd524d7b516cc1954560",
-  "scope": "ordinary focused governance lifecycle and strategy migration; exact pinned fork; verified private historical cache",
-  "revision": "r7-recovery-accounting-private-cache"
+  "source_commit": "e71f2ba9ae42e76656b9af19e95b3ecddf94785b",
+  "scope": "ordinary optional reward route and actual V3 router fixture with simulated crosschain transport only; exact pinned fork",
+  "revision": "r8-remaining-route-writes"
 }

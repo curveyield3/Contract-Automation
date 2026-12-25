@@ -16,7 +16,15 @@ def validate(raw,secret):
     if not isinstance(d,dict) or not isinstance(d.get("meta"),dict):raise ValueError("UNRECOGNIZED_META")
     meta=d["meta"]
     try:
-        if numeric(meta["cfg_env"]["chain_id"])!=1 or numeric(meta["block_env"]["number"])!=PIN:raise ValueError("CHAIN_OR_BLOCK")
+        # foundry-fork-db 0.21.0 (Anvil 1.5.1) serializes optional meta.chain,
+        # and Anvil's config creates BlockchainDbMeta without setting that field.
+        # Chain identity is additionally bound by the pinned run and manifest.
+        chain=meta.get("chain")
+        if chain is not None and chain not in (1,"1","0x1","mainnet"):raise ValueError("CHAIN_OR_BLOCK")
+        if numeric(meta["block_env"]["number"])!=PIN:raise ValueError("CHAIN_OR_BLOCK")
+        hosts=meta.get("hosts")
+        from urllib.parse import urlsplit
+        if not isinstance(hosts,list) or urlsplit(secret).hostname not in hosts:raise ValueError("PROVIDER_HOST_MISMATCH")
     except (KeyError,TypeError):raise ValueError("UNRECOGNIZED_META") from None
     return d
 def provider(work):
@@ -42,7 +50,7 @@ def restore(work):
         dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(raw);dest.chmod(0o600)
         report.update(status="RESTORED",bytes=len(raw),sha256=digest(raw))
     except FileNotFoundError:pass
-    except Exception as e:report["status"]="REJECTED_CACHE";report["reason"]=str(e) if isinstance(e,ValueError) and str(e) in ("SIZE","CREDENTIAL_OR_URL","SENSITIVE_FIELD","UNRECOGNIZED_META","CHAIN_OR_BLOCK","IDENTITY_OR_COMPRESSED_HASH","CACHE_HASH") else "INVALID_FORMAT"
+    except Exception as e:report["status"]="REJECTED_CACHE";report["reason"]=str(e) if isinstance(e,ValueError) and str(e) in ("SIZE","CREDENTIAL_OR_URL","SENSITIVE_FIELD","UNRECOGNIZED_META","CHAIN_OR_BLOCK","PROVIDER_HOST_MISMATCH","IDENTITY_OR_COMPRESSED_HASH","CACHE_HASH") else "INVALID_FORMAT"
     (work/"fork-cache-restore.json").write_text(json.dumps(report,indent=2)+"\n")
 def capture(work):
     label=provider(work);report={"provider":label,"status":"NO_CACHE"}
@@ -63,7 +71,7 @@ def capture(work):
         (root/"manifest.json").write_text(json.dumps(m,indent=2)+"\n")
         (work/"cache-destination").write_text(str(BASE/label));report.update(status="VALIDATED_PRIVATE_CACHE",bytes=len(raw),sha256=digest(raw))
     except FileNotFoundError:pass
-    except Exception as e:report["status"]="CACHE_NOT_PUBLISHED";report["reason"]=str(e) if isinstance(e,ValueError) and str(e) in ("UNVERIFIED_RUN_PIN","SIZE","CREDENTIAL_OR_URL","SENSITIVE_FIELD","UNRECOGNIZED_META","CHAIN_OR_BLOCK","PRESERVE_LARGER_PREVIOUS") else "INVALID_FORMAT"
+    except Exception as e:report["status"]="CACHE_NOT_PUBLISHED";report["reason"]=str(e) if isinstance(e,ValueError) and str(e) in ("UNVERIFIED_RUN_PIN","SIZE","CREDENTIAL_OR_URL","SENSITIVE_FIELD","UNRECOGNIZED_META","CHAIN_OR_BLOCK","PROVIDER_HOST_MISMATCH","PRESERVE_LARGER_PREVIOUS") else "INVALID_FORMAT"
     (work/"fork-cache-capture.json").write_text(json.dumps(report,indent=2)+"\n")
 if __name__=="__main__":
     action=sys.argv[1];work=pathlib.Path(sys.argv[2]);{"restore":restore,"capture":capture}[action](work)
