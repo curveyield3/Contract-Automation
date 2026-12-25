@@ -72,6 +72,7 @@ jobs:
           if ! python3 "$GITHUB_WORKSPACE/scripts/select-ethereum-archive-rpc.py" "$work"; then printf '%s' 1 > "$work/exit-code"; echo 'No compatible archive RPC available at exact pinned block.' >&2; exit 0; fi
           RPC_ETHEREUM=$(cat "$work/selected-rpc")
           test -n "$RPC_ETHEREUM"
+          python3 "$GITHUB_WORKSPACE/scripts/ethereum-fork-cache.py" restore "$work"
           cd "$work"
           # Fresh fixture-only signers, never default test addresses with historical on-chain activity.
           fixture_mnemonic=$(node -e 'process.stdout.write(require("ethers").Wallet.createRandom().mnemonic.phrase)')
@@ -104,6 +105,7 @@ jobs:
                   rows.append({'chain_directory':f.parent.parent.name,'bytes':f.stat().st_size,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()})
           (w/'fork-cache-observation.json').write_text(json.dumps({'pin':26709259,'files':rows},indent=2)+'\n')
           PY
+          python3 "$GITHUB_WORKSPACE/scripts/ethereum-fork-cache.py" capture "$work"
           if [ "$result" -ne 0 ]; then echo 'Ordinary fixture stopped; private receipt preserved for diagnosis.'; fi
       - name: Preserve exact observed receipt and result privately
         if: always()
@@ -140,12 +142,19 @@ jobs:
           f=w/'result'/'functional-evidence.json'; status={'run_id':os.environ['GITHUB_RUN_ID'],'attempt':os.environ['GITHUB_RUN_ATTEMPT'],'fixture_only':True,'exit_code':int((w/'exit-code').read_text()) if (w/'exit-code').exists() else None,'evidence_present':f.exists()}
           if f.exists():
               data=scrub(json.loads(f.read_text())); (out/'functional-evidence.json').write_text(json.dumps(data,indent=2)+'\n');status['operation_count']=len(data.get('operations',[]));status['native_pools']=data['run'].get('native_pools')
-          for name in ['rpc-preflight.json','fork-cache-observation.json']:
+          for name in ['rpc-preflight.json','fork-cache-observation.json','fork-cache-restore.json','fork-cache-capture.json']:
               if (w/name).exists(): (out/name).write_text(json.dumps(scrub(json.loads((w/name).read_text())),indent=2)+'\n')
           if (w/'run.log').exists(): (out/'sanitized-run.log').write_text(sanitize((w/'run.log').read_text())[-50000:])
           (out/'status.json').write_text(json.dumps(status,indent=2)+'\n')
           PY
           git add -- "$out"
+          if [ -f "$work/cache-destination" ]; then
+            cachepath=$(cat "$work/cache-destination")
+            case "$cachepath" in Functional-Qualification-Reports/qualification-cyd-v44/fork-cache/ethereum-1-26709259-ca44f0ca329f06f20d7ed7ae7371f477830cca199d5a326d1a0593181164b997/1.5.1/*) ;; *) exit 1 ;; esac
+            mkdir -p "$cachepath"
+            cp "$work/cache-to-publish/manifest.json" "$work/cache-to-publish/storage.json.gz" "$cachepath/"
+            git add -- "$cachepath/manifest.json" "$cachepath/storage.json.gz"
+          fi
           git -c core.hooksPath=/dev/null commit -m "Record isolated CYD V44 ordinary pool run ${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" > "$work/commit.log" 2>&1
           git push origin HEAD:main > "$work/push.log" 2>&1
           git fetch --no-tags --depth=50 origin main > "$work/verify.log" 2>&1
