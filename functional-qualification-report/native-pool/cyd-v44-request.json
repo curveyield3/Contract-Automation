@@ -1,0 +1,5 @@
+{
+  "schema": "curveyield-fixed-native-pool-fixture-v1",
+  "source_commit": "38f480a6c06f76e40bb2c3717fed2efd6b99230c",
+  "scope": "ordinary CYD/CYDx isolated pinned fork only"
+}
