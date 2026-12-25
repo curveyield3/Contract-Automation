@@ -1,0 +1,135 @@
+{
+  "schema": "curveyield-functional-qualification-input-v1",
+  "run": {
+    "purpose": "ORDINARY_AUTHORIZED_FUNCTIONAL_QA",
+    "environment": "LOCAL_FIXTURE",
+    "chain_id": 1,
+    "origin_run_id": "fixture",
+    "origin_attempt": 1,
+    "source": {
+      "archive_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "build_identity": "fixture-build",
+      "compiler_profile": "fixture compiler"
+    }
+  },
+  "contracts": [
+    {
+      "id": "vault",
+      "address": "0x1111111111111111111111111111111111111111",
+      "runtime_bytes": 1200
+    }
+  ],
+  "inventory": [
+    {
+      "contract": "vault",
+      "signature": "deposit(uint256)",
+      "eligible": true
+    },
+    {
+      "contract": "vault",
+      "signature": "balanceOf(address)",
+      "eligible": true
+    },
+    {
+      "contract": "vault",
+      "signature": "withdraw(uint256)",
+      "eligible": true
+    },
+    {
+      "contract": "vault",
+      "signature": "owner()",
+      "eligible": false,
+      "reason": "outside declared test scenario"
+    }
+  ],
+  "operations": [
+    {
+      "id": "op1",
+      "sequence": 1,
+      "kind": "transaction",
+      "contract": "vault",
+      "signature": "deposit(uint256)",
+      "actor_role": "user",
+      "inputs": [
+        {
+          "type": "uint256",
+          "value": "100",
+          "unit": "base units"
+        }
+      ],
+      "expected": {
+        "outcome": "success"
+      },
+      "observed": {
+        "outcome": "success",
+        "tx_hash": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "receipt_status": 1,
+        "gas_used": "12345",
+        "events": [
+          {
+            "event": "Deposit"
+          }
+        ]
+      },
+      "before": {
+        "assets": "0"
+      },
+      "after": {
+        "assets": "100"
+      },
+      "checks": [
+        {
+          "label": "asset delta",
+          "expected": "100",
+          "observed": "100"
+        }
+      ]
+    },
+    {
+      "id": "op2",
+      "sequence": 2,
+      "kind": "read",
+      "contract": "vault",
+      "signature": "balanceOf(address)",
+      "actor_role": "user",
+      "inputs": [
+        {
+          "type": "address",
+          "value": "0x1111111111111111111111111111111111111111"
+        }
+      ],
+      "expected": {
+        "outcome": "success",
+        "return": "100"
+      },
+      "observed": {
+        "outcome": "success",
+        "return": "100"
+      },
+      "checks": []
+    },
+    {
+      "id": "op3",
+      "sequence": 3,
+      "kind": "preflight",
+      "contract": "vault",
+      "signature": "withdraw(uint256)",
+      "actor_role": "user",
+      "inputs": [
+        {
+          "type": "uint256",
+          "value": "101"
+        }
+      ],
+      "expected": {
+        "outcome": "revert",
+        "error": "InsufficientBalance"
+      },
+      "observed": {
+        "outcome": "revert",
+        "error": "InsufficientBalance"
+      },
+      "checks": []
+    }
+  ]
+}
