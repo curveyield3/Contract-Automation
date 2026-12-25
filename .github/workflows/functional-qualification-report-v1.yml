@@ -1,0 +1,134 @@
+name: Functional Qualification Evidence Report v1
+on:
+  workflow_dispatch:
+    inputs:
+      input_id:
+        description: 'Opaque ID of Functional-Qualification-Reports/inputs/<id>.json in private Audit-Controller'
+        required: true
+        type: string
+      source_commit:
+        description: 'Exact 40-character private Audit-Controller commit containing the finished evidence bundle'
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      input_id:
+        required: true
+        type: string
+      source_commit:
+        required: true
+        type: string
+    secrets:
+      AUDIT_CONTROLLER_GITHUB_TOKEN:
+        required: true
+permissions:
+  contents: read
+jobs:
+  report:
+    if: github.repository == 'curveyield3/Contract-Automation' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    concurrency:
+      group: functional-qualification-report-writeback-main
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted reporting code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate reporting inputs without accessing chain or executing tests
+        env:
+          INPUT_ID: ${{ inputs.input_id }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$INPUT_ID" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$ ]]
+          [[ "$SOURCE_COMMIT" =~ ^[a-fA-F0-9]{40}$ ]]
+          python3 -m unittest discover -s functional-qualification-report -p 'test_*.py'
+      - name: Select existing Audit-Controller credential
+        env:
+          AUDIT_CONTROLLER_PRIMARY_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+          AUDIT_CONTROLLER_TOKEN_REQUIRED: 'true'
+        shell: bash
+        run: bash scripts/select-audit-controller-token.sh
+      - name: Materialize the exact private evidence input
+        env:
+          GH_TOKEN: ${{ env.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+          INPUT_ID: ${{ inputs.input_id }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          private_dir="$RUNNER_TEMP/functional-qualification-private"
+          mkdir -p "$private_dir"
+          # Contract-Automation is public. No raw receipt data or private files in logs or public artifacts.
+          test "$(gh api repos/curveyield3/Audit-Controller --jq '.private')" = true
+          input_path="Functional-Qualification-Reports/inputs/${INPUT_ID}.json"
+          if ! gh api -H 'Accept: application/vnd.github.raw+json' "repos/curveyield3/Audit-Controller/contents/$input_path?ref=$SOURCE_COMMIT" > "$private_dir/input.json" 2> "$private_dir/retrieval-error.log"; then
+            echo 'Private evidence input could not be retrieved at the specified immutable commit.' >&2
+            exit 1
+          fi
+          test -s "$private_dir/input.json"
+      - name: Generate normalized evidence and durable human-readable report
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          private_dir="$RUNNER_TEMP/functional-qualification-private"
+          python3 functional-qualification-report/report.py --input "$private_dir/input.json" --out "$private_dir/output"
+      - name: Commit new report directory to private Audit-Controller main
+        env:
+          GH_TOKEN: ${{ env.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+          INPUT_ID: ${{ inputs.input_id }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          private_dir="$RUNNER_TEMP/functional-qualification-private"
+          destination="$private_dir/controller"
+          gh auth setup-git >/dev/null
+          if ! gh repo clone curveyield3/Audit-Controller "$destination" -- --branch main --depth 1 --filter=blob:none --sparse > "$private_dir/clone.log" 2>&1; then
+            echo 'Private Audit-Controller checkout failed.' >&2; exit 1
+          fi
+          cd "$destination"
+          git config user.name 'CurveYield Automation'
+          git config user.email 'curveyield-automation@users.noreply.github.com'
+          git sparse-checkout set Functional-Qualification-Reports >/dev/null 2>&1
+          report_path="Functional-Qualification-Reports/reports/${INPUT_ID}/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if test -e "$report_path"; then echo 'Report path already exists; refusing overwrite.' >&2; exit 1; fi
+          mkdir -p "$report_path"
+          cp "$private_dir/output/"* "$report_path/"
+          # Bind the private source path and exact commit to this reporting execution without emitting them publicly.
+          python3 - "$report_path" <<'PY'
+          import hashlib, json, os, pathlib, sys
+          p=pathlib.Path(sys.argv[1]); manifest=p/'manifest.json'; m=json.loads(manifest.read_text())
+          m['publication']={'input_repository':'curveyield3/Audit-Controller','input_commit':os.environ['SOURCE_COMMIT'], 'input_path':'Functional-Qualification-Reports/inputs/'+os.environ['INPUT_ID']+'.json','reporting_repository':os.environ['GITHUB_REPOSITORY'],'reporting_commit':os.environ['GITHUB_SHA'],'reporting_run_id':os.environ['GITHUB_RUN_ID'],'reporting_attempt':os.environ['GITHUB_RUN_ATTEMPT'],'destination_repository':'curveyield3/Audit-Controller','destination_branch':'main','report_path':str(p)}
+          manifest.write_text(json.dumps(m,indent=2,sort_keys=True)+'\n')
+          for name,data in m['files'].items():
+              b=(p/name).read_bytes(); assert len(b)==data['bytes'] and hashlib.sha256(b).hexdigest()==data['sha256']
+          PY
+          git add -- "$report_path"
+          git -c core.hooksPath=/dev/null commit -m "Publish ordinary functional qualification report ${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" > "$private_dir/commit.log" 2>&1
+          # Only non-force push; bounded repair of a concurrent unrelated fast-forward.
+          published=false
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main > "$private_dir/push.log" 2>&1; then published=true; break; fi
+            if [ "$attempt" -lt 3 ]; then
+              git fetch --no-tags --depth=50 origin main > "$private_dir/fetch.log" 2>&1 || break
+              git -c core.hooksPath=/dev/null rebase FETCH_HEAD > "$private_dir/rebase.log" 2>&1 || break
+            fi
+          done
+          test "$published" = true || { echo 'Private report writeback failed; no forced overwrite attempted.' >&2; exit 1; }
+          git fetch --no-tags --depth=50 origin main > "$private_dir/verify.log" 2>&1
+          git merge-base --is-ancestor HEAD FETCH_HEAD
+          for x in manifest.json normalized.json operations.jsonl coverage.csv report.md; do
+            git show "FETCH_HEAD:$report_path/$x" | cmp - "$report_path/$x"
+          done
+          echo 'Private report committed and verified on Audit-Controller main.'
+      - name: Remove private working files
+        if: always()
+        shell: bash
+        run: rm -rf -- "$RUNNER_TEMP/functional-qualification-private"
