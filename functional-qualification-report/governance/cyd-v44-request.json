@@ -1,6 +1,6 @@
 {
   "schema": "curveyield-fixed-governance-fixture-v1",
-  "source_commit": "0c09b533e9bbe6a5b7bb2583be33c67af259b2b0",
-  "scope": "ordinary grown-PPS fixture with real active escrow principal and positive earned reward preflight",
-  "revision": "r14-invested-principal-before-accrual"
+  "source_commit": "9088b0152efb04e233adbc43c3762d746571ba34",
+  "scope": "ordinary non-unit PPS stablepool configuration using canonical backing units, unchanged guard and actual positive quote preflight",
+  "revision": "r15-share-rate-oracle-qualification"
 }
