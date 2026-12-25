@@ -33,9 +33,15 @@ def provider(work):
     if not isinstance(label,str) or not re.fullmatch(r"(?:public_[a-z0-9_]+|RPC_ETHEREUM(?:_ARCHIVE)?(?:_[23])?)",label):raise ValueError("INVALID_PROVIDER")
     if p.get("chain_id")!=1 or p.get("block_number")!=PIN or p.get("block_hash")!=BLOCK_HASH:raise ValueError("INVALID_PIN")
     return label
+class CacheReadError(Exception):pass
 def git_read(repo,path):
+    # A partial clone can need a credential-backed lazy fetch for a cache blob.
+    # Distinguish genuinely absent paths from a failed remote object read.
+    t=subprocess.run(["git","-C",str(repo),"ls-tree","HEAD","--",str(path)],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=False)
+    if t.returncode!=0:raise CacheReadError()
+    if not t.stdout.strip():raise FileNotFoundError(str(path))
     r=subprocess.run(["git","-C",str(repo),"show","HEAD:"+str(path)],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=False)
-    if r.returncode != 0:raise FileNotFoundError(str(path))
+    if r.returncode!=0:raise CacheReadError()
     return r.stdout
 def restore(work):
     label=provider(work); p=BASE/label; report={"provider":label,"status":"CACHE_MISS"}
@@ -50,6 +56,7 @@ def restore(work):
         dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(raw);dest.chmod(0o600)
         report.update(status="RESTORED",bytes=len(raw),sha256=digest(raw))
     except FileNotFoundError:pass
+    except CacheReadError:report["status"]="CACHE_READ_FAILED"
     except Exception as e:report["status"]="REJECTED_CACHE";report["reason"]=str(e) if isinstance(e,ValueError) and str(e) in ("SIZE","CREDENTIAL_OR_URL","SENSITIVE_FIELD","UNRECOGNIZED_META","CHAIN_OR_BLOCK","PROVIDER_HOST_MISMATCH","IDENTITY_OR_COMPRESSED_HASH","CACHE_HASH") else "INVALID_FORMAT"
     (work/"fork-cache-restore.json").write_text(json.dumps(report,indent=2)+"\n")
 def capture(work):
@@ -64,6 +71,7 @@ def capture(work):
         prev=work/"fork-cache-restore.json"
         if prev.exists():
             prior=json.loads(prev.read_text())
+            if prior.get("status") in ("CACHE_READ_FAILED","REJECTED_CACHE"):raise ValueError("PRESERVE_UNVERIFIED_PREVIOUS")
             if prior.get("status")=="RESTORED" and len(raw)<prior.get("bytes",0):raise ValueError("PRESERVE_LARGER_PREVIOUS")
         blob=gzip.compress(raw,mtime=0); root=work/"cache-to-publish";root.mkdir(exist_ok=True)
         (root/"storage.json.gz").write_bytes(blob)
@@ -71,7 +79,7 @@ def capture(work):
         (root/"manifest.json").write_text(json.dumps(m,indent=2)+"\n")
         (work/"cache-destination").write_text(str(BASE/label));report.update(status="VALIDATED_PRIVATE_CACHE",bytes=len(raw),sha256=digest(raw))
     except FileNotFoundError:pass
-    except Exception as e:report["status"]="CACHE_NOT_PUBLISHED";report["reason"]=str(e) if isinstance(e,ValueError) and str(e) in ("UNVERIFIED_RUN_PIN","SIZE","CREDENTIAL_OR_URL","SENSITIVE_FIELD","UNRECOGNIZED_META","CHAIN_OR_BLOCK","PROVIDER_HOST_MISMATCH","PRESERVE_LARGER_PREVIOUS") else "INVALID_FORMAT"
+    except Exception as e:report["status"]="CACHE_NOT_PUBLISHED";report["reason"]=str(e) if isinstance(e,ValueError) and str(e) in ("UNVERIFIED_RUN_PIN","SIZE","CREDENTIAL_OR_URL","SENSITIVE_FIELD","UNRECOGNIZED_META","CHAIN_OR_BLOCK","PROVIDER_HOST_MISMATCH","PRESERVE_LARGER_PREVIOUS","PRESERVE_UNVERIFIED_PREVIOUS") else "INVALID_FORMAT"
     (work/"fork-cache-capture.json").write_text(json.dumps(report,indent=2)+"\n")
 if __name__=="__main__":
     action=sys.argv[1];work=pathlib.Path(sys.argv[2]);{"restore":restore,"capture":capture}[action](work)

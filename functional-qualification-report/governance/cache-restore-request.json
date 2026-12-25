@@ -1,0 +1,4 @@
+{
+  "schema": "curveyield-pinned-public-state-cache-check-v1",
+  "scope": "private cache integrity and exact provider restore only, no contract execution"
+}

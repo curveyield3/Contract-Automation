@@ -58,6 +58,7 @@ jobs:
           npm install --ignore-scripts --no-audit --no-fund ethers@6.15.0 @foundry-rs/anvil-linux-amd64@1.5.1 > "$work/install.log" 2>&1
       - name: Run fixed native CYD ordinary fixture on localhost pinned fork
         env:
+          GH_TOKEN: ${{ env.AUDIT_CONTROLLER_GITHUB_TOKEN }}
           RPC_ETHEREUM: ${{ secrets.RPC_ETHEREUM }}
           RPC_ETHEREUM_2: ${{ secrets.RPC_ETHEREUM_2 }}
           RPC_ETHEREUM_3: ${{ secrets.RPC_ETHEREUM_3 }}
@@ -73,6 +74,7 @@ jobs:
           RPC_ETHEREUM=$(cat "$work/selected-rpc")
           test -n "$RPC_ETHEREUM"
           python3 "$GITHUB_WORKSPACE/scripts/ethereum-fork-cache.py" restore "$work"
+          unset GH_TOKEN
           cd "$work"
           # Fresh fixture-only signers, never default test addresses with historical on-chain activity.
           fixture_mnemonic=$(node -e 'process.stdout.write(require("ethers").Wallet.createRandom().mnemonic.phrase)')

@@ -1,0 +1,49 @@
+name: Ethereum pinned private cache restore check
+on:
+  push:
+    branches: [main]
+    paths: ['functional-qualification-report/governance/cache-restore-request.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'curveyield3/Contract-Automation' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Select scoped private evidence credential
+        env:
+          AUDIT_CONTROLLER_PRIMARY_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+          AUDIT_CONTROLLER_TOKEN_REQUIRED: 'true'
+        run: bash scripts/select-audit-controller-token.sh
+      - name: Restore and verify exact pinned cache without executing contracts
+        env:
+          GH_TOKEN: ${{ env.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+          RPC_ETHEREUM: ${{ secrets.RPC_ETHEREUM }}
+          RPC_ETHEREUM_2: ${{ secrets.RPC_ETHEREUM_2 }}
+          RPC_ETHEREUM_3: ${{ secrets.RPC_ETHEREUM_3 }}
+          RPC_ETHEREUM_ARCHIVE: ${{ secrets.RPC_ETHEREUM_ARCHIVE }}
+          RPC_ETHEREUM_ARCHIVE_2: ${{ secrets.RPC_ETHEREUM_ARCHIVE_2 }}
+          RPC_ETHEREUM_ARCHIVE_3: ${{ secrets.RPC_ETHEREUM_ARCHIVE_3 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/ethereum-cache-check.XXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          test "$(gh api repos/curveyield3/Audit-Controller --jq '.private')" = true
+          gh auth setup-git >/dev/null
+          gh repo clone curveyield3/Audit-Controller "$work/input-repo" -- --branch main --no-checkout --depth 1 --filter=blob:none > "$work/clone.log" 2>&1
+          python3 scripts/select-ethereum-archive-rpc.py "$work"
+          python3 scripts/ethereum-fork-cache.py restore "$work"
+          unset GH_TOKEN
+          python3 - "$work" <<'PY'
+          import json,pathlib,sys
+          d=json.loads((pathlib.Path(sys.argv[1])/'fork-cache-restore.json').read_text())
+          print(json.dumps(d))
+          assert d['status']=='RESTORED'
+          PY
