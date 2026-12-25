@@ -1,6 +1,6 @@
 {
   "schema": "curveyield-fixed-governance-fixture-v1",
-  "source_commit": "63b3e46fd5bf13175e3423bbbb133d36e01234a7",
-  "scope": "ordinary grown-PPS pool routes, matched local bridge transport, actual standard temporary repayments, approved parameter variations, full exit and conditional earned retired reward",
-  "revision": "r13-grown-pps-pool-bridge"
+  "source_commit": "0c09b533e9bbe6a5b7bb2583be33c67af259b2b0",
+  "scope": "ordinary grown-PPS fixture with real active escrow principal and positive earned reward preflight",
+  "revision": "r14-invested-principal-before-accrual"
 }
