@@ -34,15 +34,15 @@ jobs:
           mkdir -p "$work"
           test "$(gh api repos/curveyield3/Audit-Controller --jq '.private')" = true
           base='Functional-Qualification-Reports/qualification-cyd-v44/source'
-          ref='a09f488f8546fb2960e37e9817683e9e7ce88e00'
+          ref='e432ff0e8640c329fe7d2fa0b9fe897012e264b4'
           # Git object retrieval preserves binary archives; gh's text response conversion does not.
           gh auth setup-git >/dev/null
           gh repo clone curveyield3/Audit-Controller "$work/input-repo" -- --no-checkout --depth 1 --filter=blob:none > "$work/input-clone.log" 2>&1
           git -C "$work/input-repo" fetch --no-tags --depth=1 origin "$ref" > "$work/input-fetch.log" 2>&1
           git -C "$work/input-repo" show "$ref:$base/CurveYield-CYD-V44-Independent-Writer-Ledger.zip" > "$work/source.zip"
-          git -C "$work/input-repo" show "$ref:$base/CYD-V44-native-pool-qualification-harness-r2.zip" > "$work/harness.zip"
+          git -C "$work/input-repo" show "$ref:$base/CYD-V44-native-pool-qualification-harness-r3.zip" > "$work/harness.zip"
           cd "$work"
-          printf '%s\n' '7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534  source.zip' '8a7ed98bdfc340674e7cbf3ebb9862a43aa4a32c30c1da9c0f76848b80e4936e  harness.zip' | sha256sum --check --quiet
+          printf '%s\n' '7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534  source.zip' '14ef142cdb7b3b53e53a0c24ae34a980fa5317ae58e2b20941cc8a6cc1d7e355  harness.zip' | sha256sum --check --quiet
           python3 - <<'PY'
           import pathlib,zipfile
           for name,dest in [('source.zip','source'),('harness.zip','harness')]:
@@ -66,15 +66,18 @@ jobs:
           work="$RUNNER_TEMP/cyd-native-qualification"
           test -n "$RPC_ETHEREUM" || { echo 'Configured Ethereum archive RPC unavailable.' >&2; exit 1; }
           cd "$work"
-          "$work/node_modules/@foundry-rs/anvil-linux-amd64/bin/anvil" --host 127.0.0.1 --port 18965 --chain-id 1 --hardfork cancun --fork-url "$RPC_ETHEREUM" --fork-block-number 26709259 --silent > "$work/anvil.log" 2>&1 &
+          # Fresh fixture-only signers, never default test addresses with historical on-chain activity.
+          fixture_mnemonic=$(node -e 'process.stdout.write(require("ethers").Wallet.createRandom().mnemonic.phrase)')
+          "$work/node_modules/@foundry-rs/anvil-linux-amd64/bin/anvil" --mnemonic "$fixture_mnemonic" --host 127.0.0.1 --port 18965 --chain-id 1 --hardfork cancun --fork-url "$RPC_ETHEREUM" --fork-block-number 26709259 --silent > "$work/anvil.log" 2>&1 &
           pid=$!
+          unset fixture_mnemonic
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           for n in $(seq 1 60); do
             if curl -fsS --max-time 2 http://127.0.0.1:18965 -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' >/dev/null 2>&1; then break; fi
             sleep 1
           done
           set +e
-          timeout 900 env NODE_PATH="$work/node_modules" CYD_ROOT="$work/source" QA_OUT="$work/result" ETH_FORK_RPC_URL=http://127.0.0.1:18965 QA_ENV=PINNED_FORK FORK_BLOCK=26709259 FORK_HASH=0xca44f0ca329f06f20d7ed7ae7371f477830cca199d5a326d1a0593181164b997 NATIVE_POOL_QA=1 CORE_BRIDGE=1 CORE_NORMAL_SETTINGS=1 CORE_ORDINARY_COUNT=20 CORE_EXTENSIONS=1 CORE_REVENUE=1 CORE_AUTHORIZATION=1 CORE_CREDIT=1 CORE_COMPLETION=1 node "$work/harness/safe-core.cjs" > "$work/run.log" 2>&1
+          timeout 900 env NODE_PATH="$work/node_modules" CYD_ROOT="$work/source" QA_OUT="$work/result" ETH_FORK_RPC_URL=http://127.0.0.1:18965 QA_ENV=PINNED_FORK FORK_BLOCK=26709259 FORK_HASH=0xca44f0ca329f06f20d7ed7ae7371f477830cca199d5a326d1a0593181164b997 NATIVE_POOL_QA=1 CORE_BRIDGE=1 CORE_NORMAL_SETTINGS=1 CORE_ORDINARY_COUNT=20 CORE_EXTENSIONS=1 CORE_REVENUE=1 CORE_AUTHORIZATION=1 CORE_CREDIT=1 CORE_COMPLETION=1 CORE_TEMPORARY_MINT=1 node "$work/harness/safe-core.cjs" > "$work/run.log" 2>&1
           result=$?
           set -e
           printf '%s' "$result" > "$work/exit-code"
