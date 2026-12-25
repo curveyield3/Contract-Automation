@@ -35,8 +35,12 @@ jobs:
           test "$(gh api repos/curveyield3/Audit-Controller --jq '.private')" = true
           base='Functional-Qualification-Reports/qualification-cyd-v44/source'
           ref='38f480a6c06f76e40bb2c3717fed2efd6b99230c'
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/curveyield3/Audit-Controller/contents/$base/CurveYield-CYD-V44-Independent-Writer-Ledger.zip?ref=$ref" > "$work/source.zip"
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/curveyield3/Audit-Controller/contents/$base/CYD-V44-native-pool-qualification-harness.zip?ref=$ref" > "$work/harness.zip"
+          # Git object retrieval preserves binary archives; gh's text response conversion does not.
+          gh auth setup-git >/dev/null
+          gh repo clone curveyield3/Audit-Controller "$work/input-repo" -- --no-checkout --depth 1 --filter=blob:none > "$work/input-clone.log" 2>&1
+          git -C "$work/input-repo" fetch --no-tags --depth=1 origin "$ref" > "$work/input-fetch.log" 2>&1
+          git -C "$work/input-repo" show "$ref:$base/CurveYield-CYD-V44-Independent-Writer-Ledger.zip" > "$work/source.zip"
+          git -C "$work/input-repo" show "$ref:$base/CYD-V44-native-pool-qualification-harness.zip" > "$work/harness.zip"
           cd "$work"
           printf '%s\n' '7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534  source.zip' 'b7cf2b6cd1eba8829e94602931af39ed92e7f0f1cb521c66507e8b16054098b7  harness.zip' | sha256sum --check --quiet
           python3 - <<'PY'
