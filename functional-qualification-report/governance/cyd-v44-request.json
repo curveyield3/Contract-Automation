@@ -1,6 +1,6 @@
 {
   "schema": "curveyield-fixed-governance-fixture-v1",
-  "source_commit": "1287a9d5eaefe9fd16f7592b6e55ed4f9049bade",
-  "scope": "reviewed ordinary depth; wallet/escrow/permit, genuine funded strategy harvest, ERC4626 grown PPS, ordinary funded claims and schedule",
-  "revision": "r10-independent-review-depth"
+  "source_commit": "b10af825cc0436aa4549ee33058e421137f95b5b",
+  "scope": "ordinary funded reward and post-harvest vault depth after required elapsed-week checkpoint preparation; wallet module not repeated",
+  "revision": "r11-resume-checkpoint-preflight"
 }
