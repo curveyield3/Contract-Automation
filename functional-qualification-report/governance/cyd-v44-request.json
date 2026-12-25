@@ -1,6 +1,6 @@
 {
   "schema": "curveyield-fixed-governance-fixture-v1",
-  "source_commit": "4d35ac7734ab2af3043b32138792a92498806cb7",
-  "scope": "ordinary funded reward rates, admin role checks, declining/floor/end emission schedule; prior qualified cases retained",
-  "revision": "r12-funded-rate-schedule"
+  "source_commit": "63b3e46fd5bf13175e3423bbbb133d36e01234a7",
+  "scope": "ordinary grown-PPS pool routes, matched local bridge transport, actual standard temporary repayments, approved parameter variations, full exit and conditional earned retired reward",
+  "revision": "r13-grown-pps-pool-bridge"
 }

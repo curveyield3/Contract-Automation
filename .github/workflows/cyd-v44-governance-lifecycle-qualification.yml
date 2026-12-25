@@ -34,15 +34,15 @@ jobs:
           mkdir -p "$work"
           test "$(gh api repos/curveyield3/Audit-Controller --jq '.private')" = true
           base='Functional-Qualification-Reports/qualification-cyd-v44/source'
-          ref='4d35ac7734ab2af3043b32138792a92498806cb7'
+          ref='63b3e46fd5bf13175e3423bbbb133d36e01234a7'
           # Git object retrieval preserves binary archives; gh's text response conversion does not.
           gh auth setup-git >/dev/null
           gh repo clone curveyield3/Audit-Controller "$work/input-repo" -- --no-checkout --depth 1 --filter=blob:none > "$work/input-clone.log" 2>&1
           git -C "$work/input-repo" fetch --no-tags --depth=1 origin "$ref" > "$work/input-fetch.log" 2>&1
           git -C "$work/input-repo" show "$ref:$base/CurveYield-CYD-V44-Independent-Writer-Ledger.zip" > "$work/source.zip"
-          git -C "$work/input-repo" show "$ref:$base/CYD-V44-ordinary-funded-rate-schedule-harness-r12.zip" > "$work/harness.zip"
+          git -C "$work/input-repo" show "$ref:$base/CYD-V44-grown-pps-pool-bridge-harness-r13.zip" > "$work/harness.zip"
           cd "$work"
-          printf '%s\n' '7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534  source.zip' 'f5a5693d6d3cb72f4dd3c6ceab68e751300fbce1a3e0a8bdb33dbcca3e144436  harness.zip' | sha256sum --check --quiet
+          printf '%s\n' '7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534  source.zip' 'c75f44c81b9b79d98bd706be2db00e210753c0d78a7ee0c40e712f0360167dc8  harness.zip' | sha256sum --check --quiet
           python3 - <<'PY'
           import pathlib,zipfile
           for name,dest in [('source.zip','source'),('harness.zip','harness')]:
@@ -88,7 +88,7 @@ jobs:
             sleep 1
           done
           set +e
-          timeout 900 env FIXTURE_SIGNING_MNEMONIC="$fixture_mnemonic" NODE_PATH="$work/node_modules" CYD_ROOT="$work/source" QA_OUT="$work/result" ETH_FORK_RPC_URL=http://127.0.0.1:18965 QA_ENV=PINNED_FORK FORK_BLOCK=26709259 FORK_HASH=0xca44f0ca329f06f20d7ed7ae7371f477830cca199d5a326d1a0593181164b997 CORE_REWARD_ONLY=1 node "$work/harness/safe-core.cjs" > "$work/run.log" 2>&1
+          timeout 900 env FIXTURE_SIGNING_MNEMONIC="$fixture_mnemonic" NODE_PATH="$work/node_modules" CYD_ROOT="$work/source" QA_OUT="$work/result" ETH_FORK_RPC_URL=http://127.0.0.1:18965 QA_ENV=PINNED_FORK FORK_BLOCK=26709259 FORK_HASH=0xca44f0ca329f06f20d7ed7ae7371f477830cca199d5a326d1a0593181164b997 CORE_PPS_POOL=1 NATIVE_POOL_QA=1 CORE_BRIDGE=1 CORE_NORMAL_SETTINGS=1 CORE_TEMPORARY_MINT=1 CORE_RETIRED_EXIT=1 node "$work/harness/safe-core.cjs" > "$work/run.log" 2>&1
           result=$?
           unset fixture_mnemonic
           set -e
@@ -143,7 +143,7 @@ jobs:
               return v
           f=w/'result'/'functional-evidence.json'; status={'run_id':os.environ['GITHUB_RUN_ID'],'attempt':os.environ['GITHUB_RUN_ATTEMPT'],'fixture_only':True,'exit_code':int((w/'exit-code').read_text()) if (w/'exit-code').exists() else None,'evidence_present':f.exists()}
           if f.exists():
-              data=scrub(json.loads(f.read_text())); data['run']['scope']='Focused ordinary funded reward rate and emission schedule on exact isolated pinned fork; prior wallet and grown-PPS sequences not repeated.'; (out/'functional-evidence.json').write_text(json.dumps(data,indent=2)+'\n');status['operation_count']=len(data.get('operations',[]));status['native_pools']=data['run'].get('native_pools')
+              data=scrub(json.loads(f.read_text())); data['run']['scope']='Focused actual grown-PPS native pools, matched local bridge, ordinary temporary repayments, approved parameter edges and strategy retirement/full exits on exact isolated pinned fork.'; (out/'functional-evidence.json').write_text(json.dumps(data,indent=2)+'\n');status['operation_count']=len(data.get('operations',[]));status['native_pools']=data['run'].get('native_pools')
           for name in ['rpc-preflight.json','fork-cache-observation.json','fork-cache-restore.json','fork-cache-capture.json']:
               if (w/name).exists(): (out/name).write_text(json.dumps(scrub(json.loads((w/name).read_text())),indent=2)+'\n')
           if (w/'run.log').exists(): (out/'sanitized-run.log').write_text(sanitize((w/'run.log').read_text())[-50000:])
