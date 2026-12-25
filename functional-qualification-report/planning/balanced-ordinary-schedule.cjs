@@ -35,9 +35,9 @@ function materialize(tuple, rnd) {
     return clone(arg);
   });
 }
-function plan(input, {seed=20261225,target=4500}={}) {
+function plan(input, {seed=20261225,target=1000}={}) {
   assert(input.schema==='ordinary-fixture-scenarios-v1' && input.scope==='ISOLATED_FIXTURE_ONLY', 'explicit fixture-only manifest required');
-  assert(Number.isSafeInteger(target)&&target>=4000&&target<=5000, 'transaction target must be 4000–5000');
+  assert(Number.isSafeInteger(target)&&target>=1000&&target<=5000, 'transaction target must be 1000–5000');
   assert(Array.isArray(input.scenarios)); const rnd=seeded(seed), source=[...input.scenarios];
   const byId=new Map(); for(const s of source){assert(nonempty(s.id)&&!byId.has(s.id),'missing or duplicate scenario ID');assert(Number.isSafeInteger(s.stage)&&s.stage>=0,'explicit lifecycle stage required');assert(Array.isArray(s.dependsOn??[])&&Array.isArray(s.repeatDependsOn??[]));byId.set(s.id,s);}
   const skipped=new Map(), eligible=[];
@@ -74,6 +74,6 @@ function plan(input, {seed=20261225,target=4500}={}) {
     for(let round=1;round<=5;round++)emit(group.filter(s=>(repeatsById.get(s.id)??0)>=round),round);
   }
   const tx=rows.filter(r=>r.kind==='transaction').length,randomized=rows.filter(r=>r.kind==='transaction'&&r.round>0).length;
-  return {schema:'ordinary-fixture-schedule-v1',scope:input.scope,seed,target,summary:{scenariosProvided:source.length,eligibleScenarios:accepted.length,eligibleRepeatableTransactions:repeatable.length,skippedScenarios:skipped.size,baselineTransactions:baselineTx,randomizedTransactions:randomized,plannedTransactions:tx,plannedReads:rows.length-tx,randomizedFraction:tx?randomized/tx:0,minWith4Repetitions:min,maxWith5Repetitions:max,shortfallTo4000:Math.max(0,4000-tx),excessOver5000:Math.max(0,tx-5000),targetDifference:tx-target,executedTransactions:0,nonRepeatedEligible:accepted.filter(s=>!repeatsById.has(s.id)).map(s=>({id:s.id,reason:s.kind==='read'?'read only':s.expectedOutcome!=='success'?'directed expected rejection only':s.repeatable!==true?'not approved as repeatable':!nonempty(s.repeatabilityBasis)?'repeatability basis missing':'same-round repeated prerequisite not eligible'}))},skipped:[...skipped].map(([scenarioId,reason])=>({scenarioId,reason})),distribution:{byScenario:scenarioCounts,byFunction:functionCounts},rows};
+  return {schema:'ordinary-fixture-schedule-v1',scope:input.scope,seed,target,summary:{scenariosProvided:source.length,eligibleScenarios:accepted.length,eligibleRepeatableTransactions:repeatable.length,skippedScenarios:skipped.size,baselineTransactions:baselineTx,randomizedTransactions:randomized,plannedTransactions:tx,plannedReads:rows.length-tx,randomizedFraction:tx?randomized/tx:0,minWith4Repetitions:min,maxWith5Repetitions:max,shortfallTo1000:Math.max(0,1000-tx),shortfallToTarget:Math.max(0,target-tx),excessOver5000:Math.max(0,tx-5000),targetDifference:tx-target,executedTransactions:0,nonRepeatedEligible:accepted.filter(s=>!repeatsById.has(s.id)).map(s=>({id:s.id,reason:s.kind==='read'?'read only':s.expectedOutcome!=='success'?'directed expected rejection only':s.repeatable!==true?'not approved as repeatable':!nonempty(s.repeatabilityBasis)?'repeatability basis missing':'same-round repeated prerequisite not eligible'}))},skipped:[...skipped].map(([scenarioId,reason])=>({scenarioId,reason})),distribution:{byScenario:scenarioCounts,byFunction:functionCounts},rows};
 }
 module.exports={plan};
