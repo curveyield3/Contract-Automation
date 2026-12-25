@@ -1,6 +1,6 @@
 {
   "schema": "curveyield-fixed-governance-fixture-v1",
-  "source_commit": "b10af825cc0436aa4549ee33058e421137f95b5b",
-  "scope": "ordinary funded reward and post-harvest vault depth after required elapsed-week checkpoint preparation; wallet module not repeated",
-  "revision": "r11-resume-checkpoint-preflight"
+  "source_commit": "4d35ac7734ab2af3043b32138792a92498806cb7",
+  "scope": "ordinary funded reward rates, admin role checks, declining/floor/end emission schedule; prior qualified cases retained",
+  "revision": "r12-funded-rate-schedule"
 }
