@@ -1,0 +1,157 @@
+name: CYD V44 focused governance lifecycle qualification
+on:
+  push:
+    branches: [main]
+    paths: ['functional-qualification-report/governance/cyd-v44-request.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'curveyield3/Contract-Automation' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: cyd-v44-governance-lifecycle-qualification
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Select private evidence credential
+        env:
+          AUDIT_CONTROLLER_PRIMARY_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+          AUDIT_CONTROLLER_TOKEN_REQUIRED: 'true'
+        run: bash scripts/select-audit-controller-token.sh
+      - name: Retrieve fixed source and ordinary fixture harness
+        env:
+          GH_TOKEN: ${{ env.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/cyd-native-qualification"
+          mkdir -p "$work"
+          test "$(gh api repos/curveyield3/Audit-Controller --jq '.private')" = true
+          base='Functional-Qualification-Reports/qualification-cyd-v44/source'
+          ref='a962496d39a79fa870f6c2e69a6895e30c6a8fba'
+          # Git object retrieval preserves binary archives; gh's text response conversion does not.
+          gh auth setup-git >/dev/null
+          gh repo clone curveyield3/Audit-Controller "$work/input-repo" -- --no-checkout --depth 1 --filter=blob:none > "$work/input-clone.log" 2>&1
+          git -C "$work/input-repo" fetch --no-tags --depth=1 origin "$ref" > "$work/input-fetch.log" 2>&1
+          git -C "$work/input-repo" show "$ref:$base/CurveYield-CYD-V44-Independent-Writer-Ledger.zip" > "$work/source.zip"
+          git -C "$work/input-repo" show "$ref:$base/CYD-V44-governance-lifecycle-harness-r6.zip" > "$work/harness.zip"
+          cd "$work"
+          printf '%s\n' '7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534  source.zip' '0cb58d55c8c04626a459533f180454b7a8db9b97491c840c15c085122d83cb8b  harness.zip' | sha256sum --check --quiet
+          python3 - <<'PY'
+          import pathlib,zipfile
+          for name,dest in [('source.zip','source'),('harness.zip','harness')]:
+              with zipfile.ZipFile(name) as z:
+                  assert z.testzip() is None
+                  for info in z.infolist():
+                      q=pathlib.PurePosixPath(info.filename);assert not q.is_absolute() and '..' not in q.parts and not info.is_dir() and not (info.external_attr>>16)&0o120000 == 0o120000
+                  z.extractall(dest)
+          PY
+          cd "$work/source"
+          sha256sum --check --quiet SHA256SUMS
+          cd "$work"
+          npm install --ignore-scripts --no-audit --no-fund ethers@6.15.0 @foundry-rs/anvil-linux-amd64@1.5.1 > "$work/install.log" 2>&1
+      - name: Run fixed native CYD ordinary fixture on localhost pinned fork
+        env:
+          RPC_ETHEREUM: ${{ secrets.RPC_ETHEREUM }}
+          RPC_ETHEREUM_2: ${{ secrets.RPC_ETHEREUM_2 }}
+          RPC_ETHEREUM_3: ${{ secrets.RPC_ETHEREUM_3 }}
+          RPC_ETHEREUM_ARCHIVE: ${{ secrets.RPC_ETHEREUM_ARCHIVE }}
+          RPC_ETHEREUM_ARCHIVE_2: ${{ secrets.RPC_ETHEREUM_ARCHIVE_2 }}
+          RPC_ETHEREUM_ARCHIVE_3: ${{ secrets.RPC_ETHEREUM_ARCHIVE_3 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/cyd-native-qualification"
+          if ! python3 "$GITHUB_WORKSPACE/scripts/select-ethereum-archive-rpc.py" "$work"; then printf '%s' 1 > "$work/exit-code"; echo 'No compatible archive RPC available at exact pinned block.' >&2; exit 0; fi
+          RPC_ETHEREUM=$(cat "$work/selected-rpc")
+          test -n "$RPC_ETHEREUM"
+          cd "$work"
+          # Fresh fixture-only signers, never default test addresses with historical on-chain activity.
+          fixture_mnemonic=$(node -e 'process.stdout.write(require("ethers").Wallet.createRandom().mnemonic.phrase)')
+          anvil="$work/node_modules/@foundry-rs/anvil-linux-amd64/bin/anvil"
+          "$anvil" --help | grep -q -- "--compute-units-per-second" || { printf '%s' 1 > "$work/exit-code"; echo "Pinned Anvil rate control unavailable." >&2; exit 0; }
+          "$anvil" --compute-units-per-second 60 --mnemonic "$fixture_mnemonic" --host 127.0.0.1 --port 18965 --chain-id 1 --hardfork cancun --fork-url "$RPC_ETHEREUM" --fork-block-number 26709259 --silent > "$work/anvil.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for n in $(seq 1 60); do
+            if curl -fsS --max-time 2 http://127.0.0.1:18965 -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          set +e
+          timeout 900 env FIXTURE_SIGNING_MNEMONIC="$fixture_mnemonic" NODE_PATH="$work/node_modules" CYD_ROOT="$work/source" QA_OUT="$work/result" ETH_FORK_RPC_URL=http://127.0.0.1:18965 QA_ENV=PINNED_FORK FORK_BLOCK=26709259 FORK_HASH=0xca44f0ca329f06f20d7ed7ae7371f477830cca199d5a326d1a0593181164b997 CORE_LIFECYCLE=1 node "$work/harness/safe-core.cjs" > "$work/run.log" 2>&1
+          result=$?
+          unset fixture_mnemonic
+          set -e
+          printf '%s' "$result" > "$work/exit-code"
+          kill -INT "$pid" 2>/dev/null || true
+          for n in $(seq 1 10); do if ! kill -0 "$pid" 2>/dev/null; then break; fi; sleep 1; done
+          if kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null || true; fi
+          wait "$pid" 2>/dev/null || true
+          trap - EXIT
+          python3 - "$work" <<'PY'
+          import hashlib,json,pathlib,sys
+          w=pathlib.Path(sys.argv[1]); candidates=[pathlib.Path.home()/'.foundry/cache/rpc'/c/'26709259/storage.json' for c in ['1','mainnet']]
+          rows=[]
+          for f in candidates:
+              if f.is_file() and not f.is_symlink():
+                  rows.append({'chain_directory':f.parent.parent.name,'bytes':f.stat().st_size,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()})
+          (w/'fork-cache-observation.json').write_text(json.dumps({'pin':26709259,'files':rows},indent=2)+'\n')
+          PY
+          if [ "$result" -ne 0 ]; then echo 'Ordinary fixture stopped; private receipt preserved for diagnosis.'; fi
+      - name: Preserve exact observed receipt and result privately
+        if: always()
+        env:
+          GH_TOKEN: ${{ env.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+          RPC_ETHEREUM: ${{ secrets.RPC_ETHEREUM }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/cyd-native-qualification"
+          test -d "$work" || exit 1
+          dest="$work/controller"
+          gh auth setup-git >/dev/null
+          gh repo clone curveyield3/Audit-Controller "$dest" -- --branch main --depth 1 --filter=blob:none --sparse > "$work/clone.log" 2>&1
+          cd "$dest"
+          git config user.name 'CurveYield Automation'
+          git config user.email 'curveyield-automation@users.noreply.github.com'
+          git sparse-checkout set Functional-Qualification-Reports >/dev/null 2>&1
+          out="Functional-Qualification-Reports/qualification-cyd-v44/governance-runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          test ! -e "$out"
+          mkdir -p "$out"
+          python3 - "$work" "$out" <<'PY'
+          import json,os,pathlib,sys,re
+          w=pathlib.Path(sys.argv[1]); out=pathlib.Path(sys.argv[2]); secret=(w/'selected-rpc').read_text() if (w/'selected-rpc').exists() else os.environ.get('RPC_ETHEREUM','')
+          def sanitize(t):
+              if secret:t=t.replace(secret,'[redacted]')
+              return re.sub(r'https?://[^\s\"\']+','[url redacted]',t)
+          def scrub(v):
+              if isinstance(v,str):return sanitize(v)
+              if isinstance(v,list):return [scrub(x) for x in v]
+              if isinstance(v,dict):return {k:scrub(x) for k,x in v.items()}
+              return v
+          f=w/'result'/'functional-evidence.json'; status={'run_id':os.environ['GITHUB_RUN_ID'],'attempt':os.environ['GITHUB_RUN_ATTEMPT'],'fixture_only':True,'exit_code':int((w/'exit-code').read_text()) if (w/'exit-code').exists() else None,'evidence_present':f.exists()}
+          if f.exists():
+              data=scrub(json.loads(f.read_text())); data['run']['scope']='Focused ordinary native CYD deployment and governance lifecycle on isolated pinned fork; no repeated pool operations or production transactions.'; (out/'functional-evidence.json').write_text(json.dumps(data,indent=2)+'\n');status['operation_count']=len(data.get('operations',[]));status['native_pools']=data['run'].get('native_pools')
+          for name in ['rpc-preflight.json','fork-cache-observation.json']:
+              if (w/name).exists(): (out/name).write_text(json.dumps(scrub(json.loads((w/name).read_text())),indent=2)+'\n')
+          if (w/'run.log').exists(): (out/'sanitized-run.log').write_text(sanitize((w/'run.log').read_text())[-50000:])
+          (out/'status.json').write_text(json.dumps(status,indent=2)+'\n')
+          PY
+          git add -- "$out"
+          git -c core.hooksPath=/dev/null commit -m "Record isolated CYD V44 ordinary governance run ${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" > "$work/commit.log" 2>&1
+          git push origin HEAD:main > "$work/push.log" 2>&1
+          git fetch --no-tags --depth=50 origin main > "$work/verify.log" 2>&1
+          git show "FETCH_HEAD:$out/status.json" | cmp - "$out/status.json"
+          echo 'Private ordinary governance result committed and verified.'
+          test -f "$work/exit-code" && test "$(cat "$work/exit-code")" = 0
+      - name: Clean private working files
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/cyd-native-qualification"

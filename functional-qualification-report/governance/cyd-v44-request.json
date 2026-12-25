@@ -1,0 +1,6 @@
+{
+  "schema": "curveyield-fixed-governance-fixture-v1",
+  "source_commit": "a962496d39a79fa870f6c2e69a6895e30c6a8fba",
+  "scope": "ordinary focused governance lifecycle and strategy migration; exact pinned fork; provider capability preflight",
+  "revision": "r6-focused-multi-rpc"
+}

@@ -59,16 +59,25 @@ jobs:
       - name: Run fixed native CYD ordinary fixture on localhost pinned fork
         env:
           RPC_ETHEREUM: ${{ secrets.RPC_ETHEREUM }}
+          RPC_ETHEREUM_2: ${{ secrets.RPC_ETHEREUM_2 }}
+          RPC_ETHEREUM_3: ${{ secrets.RPC_ETHEREUM_3 }}
+          RPC_ETHEREUM_ARCHIVE: ${{ secrets.RPC_ETHEREUM_ARCHIVE }}
+          RPC_ETHEREUM_ARCHIVE_2: ${{ secrets.RPC_ETHEREUM_ARCHIVE_2 }}
+          RPC_ETHEREUM_ARCHIVE_3: ${{ secrets.RPC_ETHEREUM_ARCHIVE_3 }}
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           work="$RUNNER_TEMP/cyd-native-qualification"
-          test -n "$RPC_ETHEREUM" || { echo 'Configured Ethereum archive RPC unavailable.' >&2; exit 1; }
+          if ! python3 "$GITHUB_WORKSPACE/scripts/select-ethereum-archive-rpc.py" "$work"; then printf '%s' 1 > "$work/exit-code"; echo 'No compatible archive RPC available at exact pinned block.' >&2; exit 0; fi
+          RPC_ETHEREUM=$(cat "$work/selected-rpc")
+          test -n "$RPC_ETHEREUM"
           cd "$work"
           # Fresh fixture-only signers, never default test addresses with historical on-chain activity.
           fixture_mnemonic=$(node -e 'process.stdout.write(require("ethers").Wallet.createRandom().mnemonic.phrase)')
-          "$work/node_modules/@foundry-rs/anvil-linux-amd64/bin/anvil" --mnemonic "$fixture_mnemonic" --host 127.0.0.1 --port 18965 --chain-id 1 --hardfork cancun --fork-url "$RPC_ETHEREUM" --fork-block-number 26709259 --silent > "$work/anvil.log" 2>&1 &
+          anvil="$work/node_modules/@foundry-rs/anvil-linux-amd64/bin/anvil"
+          "$anvil" --help | grep -q -- "--compute-units-per-second" || { printf '%s' 1 > "$work/exit-code"; echo "Pinned Anvil rate control unavailable." >&2; exit 0; }
+          "$anvil" --compute-units-per-second 60 --mnemonic "$fixture_mnemonic" --host 127.0.0.1 --port 18965 --chain-id 1 --hardfork cancun --fork-url "$RPC_ETHEREUM" --fork-block-number 26709259 --silent > "$work/anvil.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           for n in $(seq 1 60); do
@@ -81,6 +90,20 @@ jobs:
           unset fixture_mnemonic
           set -e
           printf '%s' "$result" > "$work/exit-code"
+          kill -INT "$pid" 2>/dev/null || true
+          for n in $(seq 1 10); do if ! kill -0 "$pid" 2>/dev/null; then break; fi; sleep 1; done
+          if kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null || true; fi
+          wait "$pid" 2>/dev/null || true
+          trap - EXIT
+          python3 - "$work" <<'PY'
+          import hashlib,json,pathlib,sys
+          w=pathlib.Path(sys.argv[1]); candidates=[pathlib.Path.home()/'.foundry/cache/rpc'/c/'26709259/storage.json' for c in ['1','mainnet']]
+          rows=[]
+          for f in candidates:
+              if f.is_file() and not f.is_symlink():
+                  rows.append({'chain_directory':f.parent.parent.name,'bytes':f.stat().st_size,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()})
+          (w/'fork-cache-observation.json').write_text(json.dumps({'pin':26709259,'files':rows},indent=2)+'\n')
+          PY
           if [ "$result" -ne 0 ]; then echo 'Ordinary fixture stopped; private receipt preserved for diagnosis.'; fi
       - name: Preserve exact observed receipt and result privately
         if: always()
@@ -105,13 +128,20 @@ jobs:
           mkdir -p "$out"
           python3 - "$work" "$out" <<'PY'
           import json,os,pathlib,sys,re
-          w=pathlib.Path(sys.argv[1]); out=pathlib.Path(sys.argv[2]); secret=os.environ.get('RPC_ETHEREUM','')
+          w=pathlib.Path(sys.argv[1]); out=pathlib.Path(sys.argv[2]); secret=(w/'selected-rpc').read_text() if (w/'selected-rpc').exists() else os.environ.get('RPC_ETHEREUM','')
           def sanitize(t):
               if secret:t=t.replace(secret,'[redacted]')
               return re.sub(r'https?://[^\s\"\']+','[url redacted]',t)
+          def scrub(v):
+              if isinstance(v,str):return sanitize(v)
+              if isinstance(v,list):return [scrub(x) for x in v]
+              if isinstance(v,dict):return {k:scrub(x) for k,x in v.items()}
+              return v
           f=w/'result'/'functional-evidence.json'; status={'run_id':os.environ['GITHUB_RUN_ID'],'attempt':os.environ['GITHUB_RUN_ATTEMPT'],'fixture_only':True,'exit_code':int((w/'exit-code').read_text()) if (w/'exit-code').exists() else None,'evidence_present':f.exists()}
           if f.exists():
-              data=json.loads(f.read_text()); data['run']['limitations']=[sanitize(str(x)) for x in data['run'].get('limitations',[])]; (out/'functional-evidence.json').write_text(json.dumps(data,indent=2)+'\n');status['operation_count']=len(data.get('operations',[]));status['native_pools']=data['run'].get('native_pools')
+              data=scrub(json.loads(f.read_text())); (out/'functional-evidence.json').write_text(json.dumps(data,indent=2)+'\n');status['operation_count']=len(data.get('operations',[]));status['native_pools']=data['run'].get('native_pools')
+          for name in ['rpc-preflight.json','fork-cache-observation.json']:
+              if (w/name).exists(): (out/name).write_text(json.dumps(scrub(json.loads((w/name).read_text())),indent=2)+'\n')
           if (w/'run.log').exists(): (out/'sanitized-run.log').write_text(sanitize((w/'run.log').read_text())[-50000:])
           (out/'status.json').write_text(json.dumps(status,indent=2)+'\n')
           PY
