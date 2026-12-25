@@ -1,5 +1,8 @@
 name: Functional Qualification Evidence Report v1
 on:
+  push:
+    branches: [main]
+    paths: ['functional-qualification-report/requests/active-request.json']
   workflow_dispatch:
     inputs:
       input_id:
@@ -43,8 +46,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            request=functional-qualification-report/requests/active-request.json
+            jq -e '(.schema=="curveyield-functional-qualification-report-request-v1") and ((keys|sort)==["input_id","schema","source_commit"])' "$request" >/dev/null
+            INPUT_ID=$(jq -r '.input_id' "$request")
+            SOURCE_COMMIT=$(jq -r '.source_commit' "$request")
+          fi
           [[ "$INPUT_ID" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$ ]]
           [[ "$SOURCE_COMMIT" =~ ^[a-fA-F0-9]{40}$ ]]
+          printf 'QUALIFICATION_INPUT_ID=%s\nQUALIFICATION_SOURCE_COMMIT=%s\n' "$INPUT_ID" "$SOURCE_COMMIT" >> "$GITHUB_ENV"
           python3 -m unittest discover -s functional-qualification-report -p 'test_*.py'
       - name: Select existing Audit-Controller credential
         env:
@@ -55,8 +65,8 @@ jobs:
       - name: Materialize the exact private evidence input
         env:
           GH_TOKEN: ${{ env.AUDIT_CONTROLLER_GITHUB_TOKEN }}
-          INPUT_ID: ${{ inputs.input_id }}
-          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          INPUT_ID: ${{ env.QUALIFICATION_INPUT_ID }}
+          SOURCE_COMMIT: ${{ env.QUALIFICATION_SOURCE_COMMIT }}
         shell: bash
         run: |
           set -euo pipefail
@@ -81,8 +91,8 @@ jobs:
       - name: Commit new report directory to private Audit-Controller main
         env:
           GH_TOKEN: ${{ env.AUDIT_CONTROLLER_GITHUB_TOKEN }}
-          INPUT_ID: ${{ inputs.input_id }}
-          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          INPUT_ID: ${{ env.QUALIFICATION_INPUT_ID }}
+          SOURCE_COMMIT: ${{ env.QUALIFICATION_SOURCE_COMMIT }}
         shell: bash
         run: |
           set -euo pipefail
