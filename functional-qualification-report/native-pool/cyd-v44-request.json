@@ -2,5 +2,5 @@
   "schema": "curveyield-fixed-native-pool-fixture-v1",
   "source_commit": "47b9f9c6a1ca7bb3afc9b96c27d90a9b6707429e",
   "scope": "ordinary CYD/CYDx isolated pinned fork and matched local bridge transport",
-  "revision": "permit-preflight-with-same-fixture-signer"
+  "revision": "verified-binary-hash"
 }

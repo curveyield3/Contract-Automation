@@ -42,7 +42,7 @@ jobs:
           git -C "$work/input-repo" show "$ref:$base/CurveYield-CYD-V44-Independent-Writer-Ledger.zip" > "$work/source.zip"
           git -C "$work/input-repo" show "$ref:$base/CYD-V44-native-pool-qualification-harness-r4.zip" > "$work/harness.zip"
           cd "$work"
-          printf '%s\n' '7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534  source.zip' '09b82e012079c8a1b6c7a56d270fa453313e7ed85b32731237348d037f0fb4a2  harness.zip' | sha256sum --check --quiet
+          printf '%s\n' '7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534  source.zip' 'c5f356d321f18ea71dba66d5d385077f5c2f48aa94e4680f5f3bed5c293889fa  harness.zip' | sha256sum --check --quiet
           python3 - <<'PY'
           import pathlib,zipfile
           for name,dest in [('source.zip','source'),('harness.zip','harness')]:
