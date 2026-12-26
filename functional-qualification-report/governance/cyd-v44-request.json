@@ -1,7 +1,7 @@
 {
   "schema": "curveyield-fixed-governance-fixture-v1",
-  "source_commit": "24ff6879456e13aaa8bff6ad1f0a780a89735851",
+  "source_commit": "06299b12affd5a74c41175f73381d288ae63f221",
   "mode": "claim-comparison",
-  "scope": "Four fixed ordinary funded revenue snapshot comparisons with self vs third-party caller; positive payout and beneficiary credit equality; no historical failure-state variants",
-  "revision": "r18-ordinary-claim-caller-comparison"
+  "scope": "Four fixed ordinary funded revenue comparisons with verified initial funding for both fixture users; self vs third-party caller, same positive payout and beneficiary credit",
+  "revision": "r19-ordinary-claim-funding-repair"
 }
