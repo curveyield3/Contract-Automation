@@ -1,0 +1,228 @@
+name: CYD V44 historical ordinary qualification
+on:
+  push:
+    branches: [main]
+    paths: ['functional-qualification-report/historical/cyd-v44-nine-run-request.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'curveyield3/Contract-Automation' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    name: historical-${{ matrix.historical_id }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - historical_id: '51847429534'
+            ref: '47b9f9c6a1ca7bb3afc9b96c27d90a9b6707429e'
+            harness: 'CYD-V44-native-pool-qualification-harness-r4.zip'
+            sha: 'c5f356d321f18ea71dba66d5d385077f5c2f48aa94e4680f5f3bed5c293889fa'
+            flags: 'NATIVE_POOL_QA=1 CORE_BRIDGE=1 CORE_NORMAL_SETTINGS=1 CORE_ORDINARY_COUNT=20 CORE_EXTENSIONS=1 CORE_REVENUE=1 CORE_AUTHORIZATION=1 CORE_CREDIT=1 CORE_COMPLETION=1 CORE_TEMPORARY_MINT=1'
+          - historical_id: '51851653409'
+            ref: '2a9d1ad85c89c78fc458fd524d7b516cc1954560'
+            harness: 'CYD-V44-governance-lifecycle-harness-r7.zip'
+            sha: 'afa2c44487fab0cf9c1994481d88b00becbf63fd253e553e77b2b6717c41bfd3'
+            flags: 'CORE_LIFECYCLE=1'
+          - historical_id: '51852409157'
+            ref: 'e71f2ba9ae42e76656b9af19e95b3ecddf94785b'
+            harness: 'CYD-V44-remaining-ordinary-routes-harness-r8.zip'
+            sha: 'd47d2d481e5b2b5164b9c57b9a1a99997116d18521495047d46dd2c2d70f2c10'
+            flags: 'CORE_REMAINING=1'
+          - historical_id: '51853486143'
+            ref: '932ea55af5ab469b9a2937abd5eb2846ff9c769b'
+            harness: 'CYD-V44-final-ordinary-sidechain-harness-r9.zip'
+            sha: 'abc452321cd04e56de32d7797b5591313a2d602128d0d1baeef6e911763e2572'
+            flags: 'CORE_REMAINING=1'
+          - historical_id: '51855852117'
+            ref: '1287a9d5eaefe9fd16f7592b6e55ed4f9049bade'
+            harness: 'CYD-V44-ordinary-depth-harness-r10.zip'
+            sha: '70a51bf8e859c9a6f9da7a0a559a9c15080cdaa44ac160d342dbae61765cafb6'
+            flags: 'CORE_DEPTH=1'
+          - historical_id: '51856454302'
+            ref: 'b10af825cc0436aa4549ee33058e421137f95b5b'
+            harness: 'CYD-V44-ordinary-revenue-resume-harness-r11.zip'
+            sha: '6c7ae4739a586a735f79ce835b5eaeaf2b3bc0bda59bf81a184c32e9dcac2a8b'
+            flags: 'CORE_DEPTH=1 DEPTH_RESUME_REVENUE=1'
+          - historical_id: '51857615919'
+            ref: '4d35ac7734ab2af3043b32138792a92498806cb7'
+            harness: 'CYD-V44-ordinary-funded-rate-schedule-harness-r12.zip'
+            sha: 'f5a5693d6d3cb72f4dd3c6ceab68e751300fbce1a3e0a8bdb33dbcca3e144436'
+            flags: 'CORE_REWARD_ONLY=1'
+          - historical_id: '51860729441'
+            ref: '9088b0152efb04e233adbc43c3762d746571ba34'
+            harness: 'CYD-V44-share-rate-pool-bridge-harness-r15.zip'
+            sha: '620e6e981654c23fcf955a6903484fad49c0ddab8686b33377de699b406679ab'
+            flags: 'CORE_PPS_POOL=1 NATIVE_POOL_QA=1 CORE_BRIDGE=1 CORE_NORMAL_SETTINGS=1 CORE_TEMPORARY_MINT=1 CORE_RETIRED_EXIT=1'
+          - historical_id: '51904402956'
+            ref: '9088b0152efb04e233adbc43c3762d746571ba34'
+            harness: 'CYD-V44-share-rate-pool-bridge-harness-r15.zip'
+            sha: '620e6e981654c23fcf955a6903484fad49c0ddab8686b33377de699b406679ab'
+            flags: 'CORE_PPS_POOL=1 NATIVE_POOL_QA=1 CORE_BRIDGE=1 CORE_NORMAL_SETTINGS=1 CORE_TEMPORARY_MINT=1 CORE_RETIRED_EXIT=1'
+    env:
+      HISTORICAL_ID: ${{ matrix.historical_id }}
+      HISTORICAL_REF: ${{ matrix.ref }}
+      HISTORICAL_HARNESS: ${{ matrix.harness }}
+      HISTORICAL_SHA: ${{ matrix.sha }}
+      HISTORICAL_FLAGS: ${{ matrix.flags }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Select private evidence credential
+        env:
+          AUDIT_CONTROLLER_PRIMARY_TOKEN: ${{ secrets.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+          AUDIT_CONTROLLER_TOKEN_REQUIRED: 'true'
+        run: bash scripts/select-audit-controller-token.sh
+      - name: Retrieve fixed source and ordinary fixture harness
+        env:
+          GH_TOKEN: ${{ env.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/cyd-native-qualification"
+          mkdir -p "$work"
+          test "$(gh api repos/curveyield3/Audit-Controller --jq '.private')" = true
+          base='Functional-Qualification-Reports/qualification-cyd-v44/source'
+          ref='009808adad2adbccfc77ccbae113981465d5f2ff'
+          # Git object retrieval preserves binary archives; gh's text response conversion does not.
+          gh auth setup-git >/dev/null
+          gh repo clone curveyield3/Audit-Controller "$work/input-repo" -- --no-checkout --depth 1 --filter=blob:none > "$work/input-clone.log" 2>&1
+          git -C "$work/input-repo" fetch --no-tags --depth=1 origin "$ref" > "$work/input-fetch.log" 2>&1
+          git -C "$work/input-repo" show "$ref:$base/CurveYield-CYD-V44-Independent-Writer-Ledger.zip" > "$work/source.zip"
+          git -C "$work/input-repo" show "$ref:$base/CYD-V44-ordinary-diagnostics-harness-r16.zip" > "$work/diagnostics.zip"
+          git -C "$work/input-repo" fetch --no-tags --depth=1 origin "$HISTORICAL_REF" > "$work/historical-fetch.log" 2>&1
+          git -C "$work/input-repo" show "$HISTORICAL_REF:$base/$HISTORICAL_HARNESS" > "$work/harness.zip"
+          cd "$work"
+          printf '%s\n' '7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534  source.zip' '7353ec0ea6b05e0ea8059ff536e307b42beec4b9cf0fe75de49b818939c4415f  diagnostics.zip' "$HISTORICAL_SHA  harness.zip" | sha256sum --check --quiet
+          python3 - <<'PY'
+          import pathlib,zipfile
+          for name,dest in [('source.zip','source'),('harness.zip','harness')]:
+              with zipfile.ZipFile(name) as z:
+                  assert z.testzip() is None
+                  for info in z.infolist():
+                      q=pathlib.PurePosixPath(info.filename);assert not q.is_absolute() and '..' not in q.parts and not info.is_dir() and not (info.external_attr>>16)&0o120000 == 0o120000
+                  z.extractall(dest)
+          PY
+          python3 "$GITHUB_WORKSPACE/scripts/ordinary-qa-diagnostics-overlay.py" "$HISTORICAL_ID" "$work/harness" "$work/diagnostics.zip"
+          cd "$work/source"
+          sha256sum --check --quiet SHA256SUMS
+          cd "$work"
+          npm install --ignore-scripts --no-audit --no-fund ethers@6.15.0 @foundry-rs/anvil-linux-amd64@1.5.1 > "$work/install.log" 2>&1
+      - name: Run fixed native CYD ordinary fixture on localhost pinned fork
+        env:
+          GH_TOKEN: ${{ env.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+          RPC_ETHEREUM: ${{ secrets.RPC_ETHEREUM }}
+          RPC_ETHEREUM_2: ${{ secrets.RPC_ETHEREUM_2 }}
+          RPC_ETHEREUM_3: ${{ secrets.RPC_ETHEREUM_3 }}
+          RPC_ETHEREUM_ARCHIVE: ${{ secrets.RPC_ETHEREUM_ARCHIVE }}
+          RPC_ETHEREUM_ARCHIVE_2: ${{ secrets.RPC_ETHEREUM_ARCHIVE_2 }}
+          RPC_ETHEREUM_ARCHIVE_3: ${{ secrets.RPC_ETHEREUM_ARCHIVE_3 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/cyd-native-qualification"
+          if ! python3 "$GITHUB_WORKSPACE/scripts/select-ethereum-archive-rpc.py" "$work"; then printf '%s' 1 > "$work/exit-code"; echo 'No compatible archive RPC available at exact pinned block.' >&2; exit 0; fi
+          RPC_ETHEREUM=$(cat "$work/selected-rpc")
+          test -n "$RPC_ETHEREUM"
+          python3 "$GITHUB_WORKSPACE/scripts/ethereum-fork-cache.py" restore "$work"
+          unset GH_TOKEN
+          cd "$work"
+          node --test "$work/harness/ordinary-error-report.test.cjs"
+          # Fresh fixture-only signers, never default test addresses with historical on-chain activity.
+          fixture_mnemonic=$(node -e 'process.stdout.write(require("ethers").Wallet.createRandom().mnemonic.phrase)')
+          anvil="$work/node_modules/@foundry-rs/anvil-linux-amd64/bin/anvil"
+          "$anvil" --help | grep -q -- "--compute-units-per-second" || { printf '%s' 1 > "$work/exit-code"; echo "Pinned Anvil rate control unavailable." >&2; exit 0; }
+          "$anvil" --compute-units-per-second 60 --mnemonic "$fixture_mnemonic" --host 127.0.0.1 --port 18965 --chain-id 1 --hardfork cancun --fork-url "$RPC_ETHEREUM" --fork-block-number 26709259 --silent > "$work/anvil.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for n in $(seq 1 60); do
+            if curl -fsS --max-time 2 http://127.0.0.1:18965 -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          set +e
+          read -r -a ordinary_flags <<< "$HISTORICAL_FLAGS"
+          for flag in "${ordinary_flags[@]}"; do [[ "$flag" =~ ^(CORE_[A-Z_]+|NATIVE_POOL_QA|DEPTH_RESUME_REVENUE)=[0-9]+$ ]] || exit 1; done
+          timeout 900 env FIXTURE_SIGNING_MNEMONIC="$fixture_mnemonic" NODE_PATH="$work/node_modules" CYD_ROOT="$work/source" QA_OUT="$work/result" ETH_FORK_RPC_URL=http://127.0.0.1:18965 QA_ENV=PINNED_FORK FORK_BLOCK=26709259 FORK_HASH=0xca44f0ca329f06f20d7ed7ae7371f477830cca199d5a326d1a0593181164b997 "${ordinary_flags[@]}" node "$work/harness/safe-core.cjs" > "$work/run.log" 2>&1
+          result=$?
+          unset fixture_mnemonic
+          set -e
+          printf '%s' "$result" > "$work/exit-code"
+          kill -INT "$pid" 2>/dev/null || true
+          for n in $(seq 1 10); do if ! kill -0 "$pid" 2>/dev/null; then break; fi; sleep 1; done
+          if kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null || true; fi
+          wait "$pid" 2>/dev/null || true
+          trap - EXIT
+          python3 - "$work" <<'PY'
+          import hashlib,json,pathlib,sys
+          w=pathlib.Path(sys.argv[1]); candidates=[pathlib.Path.home()/'.foundry/cache/rpc'/c/'26709259/storage.json' for c in ['1','mainnet']]
+          rows=[]
+          for f in candidates:
+              if f.is_file() and not f.is_symlink():
+                  rows.append({'chain_directory':f.parent.parent.name,'bytes':f.stat().st_size,'sha256':hashlib.sha256(f.read_bytes()).hexdigest()})
+          (w/'fork-cache-observation.json').write_text(json.dumps({'pin':26709259,'files':rows},indent=2)+'\n')
+          PY
+          python3 "$GITHUB_WORKSPACE/scripts/ethereum-fork-cache.py" capture "$work"
+          if [ "$result" -ne 0 ]; then echo 'Ordinary fixture stopped; private receipt preserved for diagnosis.'; fi
+      - name: Preserve exact observed receipt and result privately
+        if: always()
+        env:
+          GH_TOKEN: ${{ env.AUDIT_CONTROLLER_GITHUB_TOKEN }}
+          RPC_ETHEREUM: ${{ secrets.RPC_ETHEREUM }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/cyd-native-qualification"
+          test -d "$work" || exit 1
+          dest="$work/controller"
+          gh auth setup-git >/dev/null
+          gh repo clone curveyield3/Audit-Controller "$dest" -- --branch main --depth 1 --filter=blob:none --sparse > "$work/clone.log" 2>&1
+          cd "$dest"
+          git config user.name 'CurveYield Automation'
+          git config user.email 'curveyield-automation@users.noreply.github.com'
+          git sparse-checkout set Functional-Qualification-Reports >/dev/null 2>&1
+          out="Functional-Qualification-Reports/qualification-cyd-v44/historical-runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/${HISTORICAL_ID}"
+          test ! -e "$out"
+          mkdir -p "$out"
+          python3 - "$work" "$out" <<'PY'
+          import json,os,pathlib,sys,re
+          w=pathlib.Path(sys.argv[1]); out=pathlib.Path(sys.argv[2]); secret=(w/'selected-rpc').read_text() if (w/'selected-rpc').exists() else os.environ.get('RPC_ETHEREUM','')
+          def sanitize(t):
+              if secret:t=t.replace(secret,'[redacted]')
+              return re.sub(r'https?://[^\s\"\']+','[url redacted]',t)
+          def scrub(v):
+              if isinstance(v,str):return sanitize(v)
+              if isinstance(v,list):return [scrub(x) for x in v]
+              if isinstance(v,dict):return {k:scrub(x) for k,x in v.items()}
+              return v
+          f=w/'result'/'functional-evidence.json'; status={'run_id':os.environ['GITHUB_RUN_ID'],'attempt':os.environ['GITHUB_RUN_ATTEMPT'],'fixture_only':True,'historical_run_id':os.environ['HISTORICAL_ID'],'historical_harness_sha256':os.environ['HISTORICAL_SHA'],'exit_code':int((w/'exit-code').read_text()) if (w/'exit-code').exists() else None,'evidence_present':f.exists()}
+          if f.exists():
+              data=scrub(json.loads(f.read_text())); data['run']['scope']='Fixed historical ordinary functional sequence with preserved failure diagnostics on exact isolated pinned fork.'; data['run']['historical_run_id']=os.environ['HISTORICAL_ID']; (out/'functional-evidence.json').write_text(json.dumps(data,indent=2)+'\n');status['operation_count']=len(data.get('operations',[]));status['native_pools']=data['run'].get('native_pools')
+          for name in ['rpc-preflight.json','fork-cache-observation.json','fork-cache-restore.json','fork-cache-capture.json']:
+              if (w/name).exists(): (out/name).write_text(json.dumps(scrub(json.loads((w/name).read_text())),indent=2)+'\n')
+          if (w/'run.log').exists(): (out/'sanitized-run.log').write_text(sanitize((w/'run.log').read_text())[-50000:])
+          (out/'status.json').write_text(json.dumps(status,indent=2)+'\n')
+          PY
+          git add -- "$out"
+          if [ -f "$work/cache-destination" ]; then
+            cachepath=$(cat "$work/cache-destination")
+            case "$cachepath" in Functional-Qualification-Reports/qualification-cyd-v44/fork-cache/ethereum-1-26709259-ca44f0ca329f06f20d7ed7ae7371f477830cca199d5a326d1a0593181164b997/1.5.1/*) ;; *) exit 1 ;; esac
+            mkdir -p "$cachepath"
+            cp "$work/cache-to-publish/manifest.json" "$work/cache-to-publish/storage.json.gz" "$cachepath/"
+            git add -- "$cachepath/manifest.json" "$cachepath/storage.json.gz"
+          fi
+          git -c core.hooksPath=/dev/null commit -m "Record isolated CYD V44 historical ordinary run ${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT} case ${HISTORICAL_ID}" > "$work/commit.log" 2>&1
+          git push origin HEAD:main > "$work/push.log" 2>&1
+          git fetch --no-tags --depth=50 origin main > "$work/verify.log" 2>&1
+          git show "FETCH_HEAD:$out/status.json" | cmp - "$out/status.json"
+          echo 'Private ordinary governance result committed and verified.'
+          test -f "$work/exit-code" && test "$(cat "$work/exit-code")" = 0
+      - name: Clean private working files
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/cyd-native-qualification"

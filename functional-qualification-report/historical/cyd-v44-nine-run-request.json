@@ -1,0 +1,16 @@
+{
+  "schema": "curveyield-fixed-historical-ordinary-v1",
+  "source_sha256": "7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534",
+  "historical_runs": [
+    51847429534,
+    51851653409,
+    51852409157,
+    51853486143,
+    51855852117,
+    51856454302,
+    51857615919,
+    51860729441,
+    51904402956
+  ],
+  "purpose": "Ordinary historical fixture regression with verified generic error collection and two previously diagnosed fixture fixes"
+}
