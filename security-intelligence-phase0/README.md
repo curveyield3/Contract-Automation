@@ -11,3 +11,7 @@ Contract-Automation is public. Its Actions artifacts contain the admitted source
 ## Evidence
 
 The main copy reports Mythril as disabled by configuration, never as successful or inapplicable. Other analyzer and build evidence requirements remain unchanged. The new cache scope does not inherit the old scanner layer. A source-only result or unavailable compiler is not a security verdict.
+
+## Canonical private Phase 0 workflow
+
+The actual workflow used by successful run 51624570158 attempt 2 (CYD V38) was `.github/workflows/private-phase0-source-review-v1.yml`. Its source bytes were unchanged at the 22005c6d compiler-cache repair. The main copy uses that exact private wrapper with Mythril-specific gates removed, main branch routing, and the separate main cache scope. It retains the same named stages, immutable private controller request, configured Audit-Controller credential, source-blind image build, isolated compiler, sanitized public progress, and private durable evidence push. The standalone public wrapper is separate; private source reviews use the private wrapper.
