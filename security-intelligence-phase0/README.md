@@ -6,7 +6,7 @@ Only required standalone collector dependencies are imported, not historical req
 
 ## Privacy
 
-Contract-Automation is public. Its Actions artifacts contain the admitted source ZIP and source-bound reports. The main copy refuses private-source intake; a private collector is needed for private packages. Do not supply private access credentials to this public workflow. The original branch is not altered.
+Contract-Automation is public. Its Actions artifacts contain the admitted source ZIP and source-bound reports. Verify the publication audience before submitting source. The original branch is not altered.
 
 ## Evidence
 

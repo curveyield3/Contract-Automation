@@ -61,9 +61,6 @@ jobs:
           fs.writeFileSync('.preflight-input/request.json',JSON.stringify(adapted,null,2)+'\n');
           NODE
           repo="$(jq -er '.source.repository' .preflight-input/request.json)"
-          # This repository is public; do not copy a private source ZIP into its Actions artifacts.
-          visibility="$(gh api "repos/$repo" --jq .visibility)"
-          [[ "$visibility" == "public" ]] || { echo "::error::PRIVATE_SOURCE_REQUIRES_PRIVATE_COLLECTOR"; exit 1; }
           commit="$(jq -er '.source.commit' .preflight-input/request.json)"
           rel="$(jq -er '.source.archivePath' .preflight-input/request.json)"
           expected="$(jq -er '.source.archiveSha256' .preflight-input/request.json)"
