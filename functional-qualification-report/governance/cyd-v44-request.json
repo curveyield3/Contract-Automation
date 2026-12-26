@@ -1,6 +1,6 @@
 {
   "schema": "curveyield-fixed-governance-fixture-v1",
-  "source_commit": "9088b0152efb04e233adbc43c3762d746571ba34",
-  "scope": "Fresh ordinary qualification of unchanged pinned source; independently reconcile documented deposit, withdrawal, investment accounting and restored approved configuration from recorded normal balance observations",
-  "revision": "r15-ordinary-accounting-verification-20261226"
+  "source_commit": "009808adad2adbccfc77ccbae113981465d5f2ff",
+  "scope": "Fixed ordinary qualification with loopback-only mined failure diagnostic capture; same exact source and unchanged normal functional inputs; no live-chain action",
+  "revision": "r16-ordinary-error-collection"
 }
