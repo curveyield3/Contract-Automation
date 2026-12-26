@@ -1,6 +1,6 @@
 {
   "schema": "curveyield-fixed-governance-fixture-v1",
   "source_commit": "9088b0152efb04e233adbc43c3762d746571ba34",
-  "scope": "ordinary non-unit PPS stablepool configuration using canonical backing units, unchanged guard and actual positive quote preflight",
-  "revision": "r15-share-rate-oracle-qualification"
+  "scope": "Fresh ordinary qualification of unchanged pinned source; independently reconcile documented deposit, withdrawal, investment accounting and restored approved configuration from recorded normal balance observations",
+  "revision": "r15-ordinary-accounting-verification-20261226"
 }
