@@ -102,8 +102,19 @@ for(const item of statuses.solidity){
   if(item.status!=='PREPARED'||!build)continue;
   const native=path.join(os.homedir(),'.svm',item.version,'solc-'+item.version);
   if(!fs.existsSync(native)){
-    console.error('HARDHAT_CACHE_NATIVE_SOLC_MISSING '+native);
-    continue;
+    // A successful Forge probe can use a compiler outside this native cache.
+    // Recover only an already-pinned official build during trusted preparation.
+    const response=await fetch('https://binaries.soliditylang.org/linux-amd64/'+build.path,
+      {signal:AbortSignal.timeout(60000)});
+    if(!response.ok)throw Error('PINNED_NATIVE_SOLC_DOWNLOAD_FAILED '+item.version+' HTTP '+response.status);
+    const binary=Buffer.from(await response.arrayBuffer());
+    if(sha(binary)!==build.sha256.slice(2))throw Error('SOLC_NATIVE_OFFICIAL_SHA256_MISMATCH '+item.version);
+    fs.mkdirSync(path.dirname(native),{recursive:true});
+    fs.writeFileSync(native,binary,{flag:'wx',mode:0o755});
+    const probe=command(native,['--version'],'/opt/preflight');
+    if(probe.status!==0||!String(probe.stdout??'').includes(build.longVersion))
+      throw Error('PINNED_NATIVE_SOLC_VERSION_MISMATCH '+item.version);
+    console.error('PINNED_NATIVE_SOLC_RECOVERED '+item.version);
   }
   const actual=sha(fs.readFileSync(native));
   if(actual!==build.sha256.slice(2))throw Error('SOLC_NATIVE_OFFICIAL_SHA256_MISMATCH '+item.version);
