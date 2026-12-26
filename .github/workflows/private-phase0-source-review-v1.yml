@@ -195,15 +195,25 @@ jobs:
                    .preflight-output/evidence/PREFLIGHT_MANIFEST_v1.json >/dev/null
             echo "::warning::Source-only structural inventory preserved; compilation and AST evidence unavailable"
           else
-            jq -e '((.componentStatus=="COMPLETED" and .solidityUnitCount>0 and
-                        (.unitResults|length)==.solidityUnitCount and
-                        (.unitResults|all(.status=="COMPLETED"))) or
-                       (.componentStatus=="NOT_APPLICABLE" and .solidityUnitCount==0) or
-                        (.componentStatus=="UNSUPPORTED_COMPILER" and .solidityUnitCount>0 and
-                         (.unitResults|length)==.solidityUnitCount and
-                         (.unitResults|all(.status=="UNSUPPORTED_COMPILER" and
-                           .unsupportedReason=="WAKE_HARD_MIN_SOLC_0.6.2" and
-                           .supportedMinimum=="0.6.2" and .exitCode==1))))' \
+            jq -e '
+              def proven_unsupported:
+                .status=="UNSUPPORTED_COMPILER" and .exitCode==1 and
+                (
+                  (.unsupportedReason=="WAKE_HARD_MIN_SOLC_0.6.2" and .supportedMinimum=="0.6.2" and
+                    ((.compilerVersion|split(".")|map(tonumber)) < [0,6,2]) and
+                    ((.stderr//"")|test("Target configured version\\s+\\S+\\s+is lower than minimum\\s+supported version\\s+0\\.6\\.2")))
+                  or
+                  (.unsupportedReason=="WAKE_HARD_MAX_SOLC_0.8.30" and .supportedMaximum=="0.8.30" and
+                    ((.compilerVersion|split(".")|map(tonumber)) > [0,8,30]) and
+                    ((.stderr//"")|test("Target configured version\\s+\\S+\\s+is higher than maximum\\s+supported version\\s+0\\.8\\.30")))
+                );
+              (.componentStatus=="COMPLETED" and .solidityUnitCount>0 and
+                (.unitResults|length)==.solidityUnitCount and (.unitResults|all(.status=="COMPLETED")))
+              or (.componentStatus=="NOT_APPLICABLE" and .solidityUnitCount==0)
+              or (.componentStatus=="UNSUPPORTED_COMPILER" and .version=="4.21.0" and .solidityUnitCount>0 and
+                (.unitResults|length)==.solidityUnitCount and
+                (.unitResults|any(proven_unsupported)) and
+                (.unitResults|all(.status=="COMPLETED" or proven_unsupported)))' \
               .preflight-output/evidence/WAKE_v1.json >/dev/null
             test -s .preflight-output/evidence/REVIEW_INVENTORY_v1.json
             jq -e --slurpfile inv .preflight-output/evidence/REVIEW_INVENTORY_v1.json '

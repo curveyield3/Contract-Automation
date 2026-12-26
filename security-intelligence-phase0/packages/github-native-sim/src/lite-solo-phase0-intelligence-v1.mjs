@@ -596,29 +596,37 @@ async function runWakeDetectors({projectRoot,build,sourceCommit,out,cfg}){
       }
     }catch(error){
       record.error=String(error?.message??error).slice(0,1500);
-      // A real Wake 4.21.0 compiler incompatibility is not a detection pass.
-      const version=String(record.compilerVersion??'').split('.').map(Number);
-      const belowMinimum=version.length===3&&version.every(Number.isSafeInteger)&&
-        (version[0]===0&&(version[1]<6||(version[1]===6&&version[2]<2)));
-      const rejectedByWake=record.exitCode===1&&
-        /Target configured version\s+\S+\s+is lower than minimum\s+supported version\s+0\.6\.2/.test(record.stderr??'');
-      if(belowMinimum&&rejectedByWake){
-        record.status='UNSUPPORTED_COMPILER';
-        record.unsupportedReason='WAKE_HARD_MIN_SOLC_0.6.2';
-        record.supportedMinimum='0.6.2';
+      // Classify only a demonstrated compiler-version rejection by pinned Wake.
+      const exact=String(record.compilerVersion??'');
+      const version=/^\d+\.\d+\.\d+$/.test(exact)?exact.split('.').map(Number):[];
+      const valid=version.length===3&&version.every(Number.isSafeInteger);
+      const belowMinimum=valid&&version[0]===0&&(version[1]<6||(version[1]===6&&version[2]<2));
+      const aboveMaximum=valid&&(version[0]>0||version[1]>8||(version[1]===8&&version[2]>30));
+      const rejected=String(record.stderr??'').match(/Target configured version\s+(\d+\.\d+\.\d+)\s+is (lower than minimum|higher than maximum)\s+supported version\s+(\d+\.\d+\.\d+)/);
+      if(record.exitCode===1&&rejected?.[1]===exact){
+        if(belowMinimum&&rejected[2]==='lower than minimum'&&rejected[3]==='0.6.2'){
+          record.status='UNSUPPORTED_COMPILER';
+          record.unsupportedReason='WAKE_HARD_MIN_SOLC_0.6.2';
+          record.supportedMinimum='0.6.2';
+        }else if(aboveMaximum&&rejected[2]==='higher than maximum'&&rejected[3]==='0.8.30'){
+          record.status='UNSUPPORTED_COMPILER';
+          record.unsupportedReason='WAKE_HARD_MAX_SOLC_0.8.30';
+          record.supportedMaximum='0.8.30';
+        }
       }
     }
   }
   const completed=unitResults.every(r=>r.status==='COMPLETED');
   const unsupported=solidityUnitCount>0&&unitResults.length===solidityUnitCount&&
-    unitResults.every(r=>r.status==='UNSUPPORTED_COMPILER'&&r.unsupportedReason==='WAKE_HARD_MIN_SOLC_0.6.2');
+    unitResults.some(r=>r.status==='UNSUPPORTED_COMPILER')&&unitResults.every(r=>r.status==='COMPLETED'||
+      (r.status==='UNSUPPORTED_COMPILER'&&['WAKE_HARD_MIN_SOLC_0.6.2','WAKE_HARD_MAX_SOLC_0.8.30'].includes(r.unsupportedReason)));
   return{backend:'wake',version:'4.21.0',sourceCommit,
     status:solidityUnitCount===0?'not_applicable':completed?(findings.length?'completed_with_findings':'completed'):unsupported?'unsupported_compiler':'failed',
     componentStatus:solidityUnitCount===0?'NOT_APPLICABLE':completed?'COMPLETED':unsupported?'UNSUPPORTED_COMPILER':'FAILED',
     authoritativeFinding:false,inputMode:'COMPILER_OBSERVED_SOURCE_ONLY_OFFLINE_RECOMPILE',
     solidityUnitCount,sourceCount,findingCount:findings.length,detectors:findings,unitResults,
     limitations:solidityUnitCount===0?['No compiled Solidity source units; Wake does not analyze Vyper']:
-      unsupported?['Wake 4.21.0 cannot compile authenticated Solidity <0.6.2; Wake detection coverage unavailable']:[]
+      unsupported?['Wake 4.21.0 rejects authenticated Solidity outside 0.6.2–0.8.30; per-unit limited coverage recorded']:[]
   };
 }
 

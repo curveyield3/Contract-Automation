@@ -21,10 +21,17 @@ const wakeNotApplicable=wake?.componentStatus==='NOT_APPLICABLE' && wake?.solidi
 const wakeUnsupported=wake?.componentStatus==='UNSUPPORTED_COMPILER' &&
   wake?.version==='4.21.0' && wake?.solidityUnitCount>0 &&
   Array.isArray(wake?.unitResults) && wake.unitResults.length===wake.solidityUnitCount &&
-  wake.unitResults.every(unit=>unit.status==='UNSUPPORTED_COMPILER' &&
-    unit.exitCode===1 && unit.supportedMinimum==='0.6.2' &&
-    unit.unsupportedReason==='WAKE_HARD_MIN_SOLC_0.6.2' &&
-    /Target configured version\s+\S+\s+is lower than minimum\s+supported version\s+0\.6\.2/.test(unit.stderr??''));
+  wake.unitResults.some(unit=>unit.status==='UNSUPPORTED_COMPILER') &&
+  wake.unitResults.every(unit=>{
+    if(unit.status==='COMPLETED')return true;
+    if(unit.status!=='UNSUPPORTED_COMPILER'||unit.exitCode!==1)return false;
+    const exact=String(unit.compilerVersion??'');
+    const ver=/^\d+\.\d+\.\d+$/.test(exact)?exact.split('.').map(Number):[];
+    const observed=String(unit.stderr??'').match(/Target configured version\s+(\d+\.\d+\.\d+)\s+is (lower than minimum|higher than maximum)\s+supported version\s+(\d+\.\d+\.\d+)/);
+    if(ver.length!==3||!ver.every(Number.isSafeInteger)||observed?.[1]!==exact)return false;
+    return (ver[0]===0&&(ver[1]<6||(ver[1]===6&&ver[2]<2))&&unit.supportedMinimum==='0.6.2'&&unit.unsupportedReason==='WAKE_HARD_MIN_SOLC_0.6.2'&&observed[2]==='lower than minimum'&&observed[3]==='0.6.2')||
+      ((ver[0]>0||ver[1]>8||(ver[1]===8&&ver[2]>30))&&unit.supportedMaximum==='0.8.30'&&unit.unsupportedReason==='WAKE_HARD_MAX_SOLC_0.8.30'&&observed[2]==='higher than maximum'&&observed[3]==='0.8.30');
+  });
 const expected=request?.source?.archiveSha256??null;
 const actual=build?.source?.archiveSha256Observed??null;
 const sourceMatches=typeof expected==='string'&&expected===actual;
@@ -35,7 +42,7 @@ if(!build)warn('BUILD_IDENTITY_MISSING','BUILD_AND_SOURCE_IDENTITY_v1.json','ori
 if(build&&!sourceMatches)warn('SOURCE_IDENTITY_MISMATCH','build.source.archiveSha256Observed',expected,actual,'Admit same original ZIP SHA');
 if(!source)warn('SOURCE_INTELLIGENCE_MISSING','SOURCE_INTELLIGENCE_AUTOMATED_v1.json','compiled source inventory','unavailable','Inspect original compilation or extractor failure');
 if(!slither||slither.componentStatus!=='COMPLETED')warn('SLITHER_INCOMPLETE','SLITHER_v1.json.componentStatus','COMPLETED',slither?.componentStatus??'missing','Inspect Slither native evidence and compiler settings');
-if(wakeUnsupported)warn('WAKE_UNSUPPORTED_COMPILER','WAKE_v1.json.componentStatus','No Wake coverage for compiler versions below 0.6.2',wake?.componentStatus,'Wake 4.21.0 cannot compile authenticated legacy source; retain explicit coverage limitation');
+if(wakeUnsupported)warn('WAKE_UNSUPPORTED_COMPILER','WAKE_v1.json.componentStatus','Explicit per-unit Wake coverage for compiler versions outside 0.6.2–0.8.30',wake?.componentStatus,'Wake 4.21.0 rejects authenticated compiler versions outside its supported range; retain completed units and explicit limitations');
 else if(!wakeComplete&&!wakeNotApplicable)warn('WAKE_INCOMPLETE','WAKE_v1.json.componentStatus','COMPLETED or legitimate zero-Solidity NOT_APPLICABLE',wake?.componentStatus??'missing','Inspect Wake native detections, compiler cache and source unit failures');
 const maintenance={};
 for(const [engine,file] of [['compilerBugs','SOLIDITY_COMPILER_BUGS_v1.json'],['solhint','SOLHINT_v1.json'],['openzeppelinUpgrades','OPENZEPPELIN_UPGRADES_v1.json']]){
@@ -58,7 +65,7 @@ function reportCoverage(status, artifact, count, detail) {
 }
 const coverage={
  slither:reportCoverage(slither?.componentStatus,'SLITHER_v1.json',slither?.componentStatus==='COMPLETED'?slither.findingCount:null,slither?.componentStatus==='COMPLETED'?null:slither?.limitations?.[0]??'Native Slither result incomplete or absent.'),
- wake:reportCoverage(wake?.componentStatus,'WAKE_v1.json',wakeComplete?wake?.findingCount:null,wakeComplete?null:wake?.unitResults?.[0]?.unsupportedReason??'See Wake unit coverage or missing report.'),
+ wake:reportCoverage(wake?.componentStatus,'WAKE_v1.json',(wakeComplete||wakeUnsupported)?wake?.findingCount:null,wakeComplete?null:wake?.unitResults?.find(x=>x.status==='UNSUPPORTED_COMPILER')?.unsupportedReason??'See Wake unit coverage or missing report.'),
  semgrep:reportCoverage(semgrepStatus,'semgrep-review/SEMGREP_v1.json',semgrepStatus==='COMPLETED'?semgrep?.findingCount:null,semgrepStatus==='COMPLETED'?null:semgrep?.error??semgrep?.reason??'No source-bound Semgrep completion; check eligible file inventory.'),
  solhint:reportCoverage(maintenance.solhint.componentStatus,maintenance.solhint.file,maintenance.solhint.findingCount,maintenance.solhint.componentStatus==='COMPLETED'?null:'Check admitted-source lint report and its diagnostics.'),
  compilerAdvisories:reportCoverage(maintenance.compilerBugs.componentStatus,maintenance.compilerBugs.file,maintenance.compilerBugs.findingCount,'Version matches, not proved applicability.'),
