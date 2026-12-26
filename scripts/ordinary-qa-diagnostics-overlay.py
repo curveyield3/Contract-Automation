@@ -17,6 +17,7 @@ def patch(file, pairs, prefix=''):
   s=s.replace(a,b,1)
  p.write_text(prefix+s)
 patch('safe-core.cjs',[
+ ('gas_used:String(rc.gasUsed),events:',"gas_used:String(rc.gasUsed),gas_limit:String(tx.gasLimit??''),events:"),
  ("if(rc.status!==1){row.observed.error='Parent receipt reverted';throw Error(id+' reverted')}",
  "if(rc.status!==1){row.observed.error='Parent receipt reverted';row.observed.failureDiagnostic=await ordinaryErrorReport.minedFailure(p,providerURL,rc.hash);save();throw Error(id+' reverted')}"),
  ("row.observed.error=String(err.shortMessage??err.message).slice(0,512);row.observed.errorCode=String(err.code??'');row.observed.rpcErrorCode=String(err.error?.code??err.info?.error?.code??'');row.observed.rpcErrorMessage=String(err.error?.message??err.info?.error?.message??'').replace(/https?:\\/\\/[^\\s]+/g,'[url redacted]').slice(0,240);",

@@ -34,15 +34,15 @@ jobs:
           mkdir -p "$work"
           test "$(gh api repos/curveyield3/Audit-Controller --jq '.private')" = true
           base='Functional-Qualification-Reports/qualification-cyd-v44/source'
-          ref='009808adad2adbccfc77ccbae113981465d5f2ff'
+          ref='e5de2e5b5939beba184bf37286db249f3b894596'
           # Git object retrieval preserves binary archives; gh's text response conversion does not.
           gh auth setup-git >/dev/null
           gh repo clone curveyield3/Audit-Controller "$work/input-repo" -- --no-checkout --depth 1 --filter=blob:none > "$work/input-clone.log" 2>&1
           git -C "$work/input-repo" fetch --no-tags --depth=1 origin "$ref" > "$work/input-fetch.log" 2>&1
           git -C "$work/input-repo" show "$ref:$base/CurveYield-CYD-V44-Independent-Writer-Ledger.zip" > "$work/source.zip"
-          git -C "$work/input-repo" show "$ref:$base/CYD-V44-ordinary-diagnostics-harness-r16.zip" > "$work/harness.zip"
+          git -C "$work/input-repo" show "$ref:$base/CYD-V44-ordinary-diagnostics-harness-r17.zip" > "$work/harness.zip"
           cd "$work"
-          printf '%s\n' '7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534  source.zip' '7353ec0ea6b05e0ea8059ff536e307b42beec4b9cf0fe75de49b818939c4415f  harness.zip' | sha256sum --check --quiet
+          printf '%s\n' '7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534  source.zip' 'ce349e66cf75a0194b59e879d6e50e44e45aa3af34c316de74147490aa990ddd  harness.zip' | sha256sum --check --quiet
           python3 - <<'PY'
           import pathlib,zipfile
           for name,dest in [('source.zip','source'),('harness.zip','harness')]:

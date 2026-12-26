@@ -7,61 +7,41 @@ on:
 permissions:
   contents: read
 jobs:
+  plan:
+    if: github.repository == 'curveyield3/Contract-Automation' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      cases: ${{ steps.fixed.outputs.cases }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - id: fixed
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json,os
+          cases=json.loads(r'''[{"historical_id":"51847429534","ref":"47b9f9c6a1ca7bb3afc9b96c27d90a9b6707429e","harness":"CYD-V44-native-pool-qualification-harness-r4.zip","sha":"c5f356d321f18ea71dba66d5d385077f5c2f48aa94e4680f5f3bed5c293889fa","flags":"NATIVE_POOL_QA=1 CORE_BRIDGE=1 CORE_NORMAL_SETTINGS=1 CORE_ORDINARY_COUNT=20 CORE_EXTENSIONS=1 CORE_REVENUE=1 CORE_AUTHORIZATION=1 CORE_CREDIT=1 CORE_COMPLETION=1 CORE_TEMPORARY_MINT=1"},{"historical_id":"51851653409","ref":"2a9d1ad85c89c78fc458fd524d7b516cc1954560","harness":"CYD-V44-governance-lifecycle-harness-r7.zip","sha":"afa2c44487fab0cf9c1994481d88b00becbf63fd253e553e77b2b6717c41bfd3","flags":"CORE_LIFECYCLE=1"},{"historical_id":"51852409157","ref":"e71f2ba9ae42e76656b9af19e95b3ecddf94785b","harness":"CYD-V44-remaining-ordinary-routes-harness-r8.zip","sha":"d47d2d481e5b2b5164b9c57b9a1a99997116d18521495047d46dd2c2d70f2c10","flags":"CORE_REMAINING=1"},{"historical_id":"51853486143","ref":"932ea55af5ab469b9a2937abd5eb2846ff9c769b","harness":"CYD-V44-final-ordinary-sidechain-harness-r9.zip","sha":"abc452321cd04e56de32d7797b5591313a2d602128d0d1baeef6e911763e2572","flags":"CORE_REMAINING=1"},{"historical_id":"51855852117","ref":"1287a9d5eaefe9fd16f7592b6e55ed4f9049bade","harness":"CYD-V44-ordinary-depth-harness-r10.zip","sha":"70a51bf8e859c9a6f9da7a0a559a9c15080cdaa44ac160d342dbae61765cafb6","flags":"CORE_DEPTH=1"},{"historical_id":"51856454302","ref":"b10af825cc0436aa4549ee33058e421137f95b5b","harness":"CYD-V44-ordinary-revenue-resume-harness-r11.zip","sha":"6c7ae4739a586a735f79ce835b5eaeaf2b3bc0bda59bf81a184c32e9dcac2a8b","flags":"CORE_DEPTH=1 DEPTH_RESUME_REVENUE=1"},{"historical_id":"51857615919","ref":"4d35ac7734ab2af3043b32138792a92498806cb7","harness":"CYD-V44-ordinary-funded-rate-schedule-harness-r12.zip","sha":"f5a5693d6d3cb72f4dd3c6ceab68e751300fbce1a3e0a8bdb33dbcca3e144436","flags":"CORE_REWARD_ONLY=1"},{"historical_id":"51860729441","ref":"9088b0152efb04e233adbc43c3762d746571ba34","harness":"CYD-V44-share-rate-pool-bridge-harness-r15.zip","sha":"620e6e981654c23fcf955a6903484fad49c0ddab8686b33377de699b406679ab","flags":"CORE_PPS_POOL=1 NATIVE_POOL_QA=1 CORE_BRIDGE=1 CORE_NORMAL_SETTINGS=1 CORE_TEMPORARY_MINT=1 CORE_RETIRED_EXIT=1"},{"historical_id":"51904402956","ref":"9088b0152efb04e233adbc43c3762d746571ba34","harness":"CYD-V44-share-rate-pool-bridge-harness-r15.zip","sha":"620e6e981654c23fcf955a6903484fad49c0ddab8686b33377de699b406679ab","flags":"CORE_PPS_POOL=1 NATIVE_POOL_QA=1 CORE_BRIDGE=1 CORE_NORMAL_SETTINGS=1 CORE_TEMPORARY_MINT=1 CORE_RETIRED_EXIT=1"}]''')
+          request=json.load(open('functional-qualification-report/historical/cyd-v44-nine-run-request.json'))
+          mode=request.get('case_set','all')
+          if mode=='repair-three':
+              cases=[c for c in cases if c['historical_id'] in {'51852409157','51853486143','51855852117'}]
+          elif mode!='all':
+              raise SystemExit('Unsupported fixed ordinary qualification selection')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write('cases='+json.dumps(cases,separators=(',',':'))+'\n')
+          PY
   qualify:
     if: github.repository == 'curveyield3/Contract-Automation' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     name: historical-${{ matrix.historical_id }}
+    needs: plan
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        include:
-          - historical_id: '51847429534'
-            ref: '47b9f9c6a1ca7bb3afc9b96c27d90a9b6707429e'
-            harness: 'CYD-V44-native-pool-qualification-harness-r4.zip'
-            sha: 'c5f356d321f18ea71dba66d5d385077f5c2f48aa94e4680f5f3bed5c293889fa'
-            flags: 'NATIVE_POOL_QA=1 CORE_BRIDGE=1 CORE_NORMAL_SETTINGS=1 CORE_ORDINARY_COUNT=20 CORE_EXTENSIONS=1 CORE_REVENUE=1 CORE_AUTHORIZATION=1 CORE_CREDIT=1 CORE_COMPLETION=1 CORE_TEMPORARY_MINT=1'
-          - historical_id: '51851653409'
-            ref: '2a9d1ad85c89c78fc458fd524d7b516cc1954560'
-            harness: 'CYD-V44-governance-lifecycle-harness-r7.zip'
-            sha: 'afa2c44487fab0cf9c1994481d88b00becbf63fd253e553e77b2b6717c41bfd3'
-            flags: 'CORE_LIFECYCLE=1'
-          - historical_id: '51852409157'
-            ref: 'e71f2ba9ae42e76656b9af19e95b3ecddf94785b'
-            harness: 'CYD-V44-remaining-ordinary-routes-harness-r8.zip'
-            sha: 'd47d2d481e5b2b5164b9c57b9a1a99997116d18521495047d46dd2c2d70f2c10'
-            flags: 'CORE_REMAINING=1'
-          - historical_id: '51853486143'
-            ref: '932ea55af5ab469b9a2937abd5eb2846ff9c769b'
-            harness: 'CYD-V44-final-ordinary-sidechain-harness-r9.zip'
-            sha: 'abc452321cd04e56de32d7797b5591313a2d602128d0d1baeef6e911763e2572'
-            flags: 'CORE_REMAINING=1'
-          - historical_id: '51855852117'
-            ref: '1287a9d5eaefe9fd16f7592b6e55ed4f9049bade'
-            harness: 'CYD-V44-ordinary-depth-harness-r10.zip'
-            sha: '70a51bf8e859c9a6f9da7a0a559a9c15080cdaa44ac160d342dbae61765cafb6'
-            flags: 'CORE_DEPTH=1'
-          - historical_id: '51856454302'
-            ref: 'b10af825cc0436aa4549ee33058e421137f95b5b'
-            harness: 'CYD-V44-ordinary-revenue-resume-harness-r11.zip'
-            sha: '6c7ae4739a586a735f79ce835b5eaeaf2b3bc0bda59bf81a184c32e9dcac2a8b'
-            flags: 'CORE_DEPTH=1 DEPTH_RESUME_REVENUE=1'
-          - historical_id: '51857615919'
-            ref: '4d35ac7734ab2af3043b32138792a92498806cb7'
-            harness: 'CYD-V44-ordinary-funded-rate-schedule-harness-r12.zip'
-            sha: 'f5a5693d6d3cb72f4dd3c6ceab68e751300fbce1a3e0a8bdb33dbcca3e144436'
-            flags: 'CORE_REWARD_ONLY=1'
-          - historical_id: '51860729441'
-            ref: '9088b0152efb04e233adbc43c3762d746571ba34'
-            harness: 'CYD-V44-share-rate-pool-bridge-harness-r15.zip'
-            sha: '620e6e981654c23fcf955a6903484fad49c0ddab8686b33377de699b406679ab'
-            flags: 'CORE_PPS_POOL=1 NATIVE_POOL_QA=1 CORE_BRIDGE=1 CORE_NORMAL_SETTINGS=1 CORE_TEMPORARY_MINT=1 CORE_RETIRED_EXIT=1'
-          - historical_id: '51904402956'
-            ref: '9088b0152efb04e233adbc43c3762d746571ba34'
-            harness: 'CYD-V44-share-rate-pool-bridge-harness-r15.zip'
-            sha: '620e6e981654c23fcf955a6903484fad49c0ddab8686b33377de699b406679ab'
-            flags: 'CORE_PPS_POOL=1 NATIVE_POOL_QA=1 CORE_BRIDGE=1 CORE_NORMAL_SETTINGS=1 CORE_TEMPORARY_MINT=1 CORE_RETIRED_EXIT=1'
+        include: ${{ fromJSON(needs.plan.outputs.cases) }}
     env:
       HISTORICAL_ID: ${{ matrix.historical_id }}
       HISTORICAL_REF: ${{ matrix.ref }}
@@ -88,17 +68,17 @@ jobs:
           mkdir -p "$work"
           test "$(gh api repos/curveyield3/Audit-Controller --jq '.private')" = true
           base='Functional-Qualification-Reports/qualification-cyd-v44/source'
-          ref='009808adad2adbccfc77ccbae113981465d5f2ff'
+          ref='e5de2e5b5939beba184bf37286db249f3b894596'
           # Git object retrieval preserves binary archives; gh's text response conversion does not.
           gh auth setup-git >/dev/null
           gh repo clone curveyield3/Audit-Controller "$work/input-repo" -- --no-checkout --depth 1 --filter=blob:none > "$work/input-clone.log" 2>&1
           git -C "$work/input-repo" fetch --no-tags --depth=1 origin "$ref" > "$work/input-fetch.log" 2>&1
           git -C "$work/input-repo" show "$ref:$base/CurveYield-CYD-V44-Independent-Writer-Ledger.zip" > "$work/source.zip"
-          git -C "$work/input-repo" show "$ref:$base/CYD-V44-ordinary-diagnostics-harness-r16.zip" > "$work/diagnostics.zip"
+          git -C "$work/input-repo" show "$ref:$base/CYD-V44-ordinary-diagnostics-harness-r17.zip" > "$work/diagnostics.zip"
           git -C "$work/input-repo" fetch --no-tags --depth=1 origin "$HISTORICAL_REF" > "$work/historical-fetch.log" 2>&1
           git -C "$work/input-repo" show "$HISTORICAL_REF:$base/$HISTORICAL_HARNESS" > "$work/harness.zip"
           cd "$work"
-          printf '%s\n' '7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534  source.zip' '7353ec0ea6b05e0ea8059ff536e307b42beec4b9cf0fe75de49b818939c4415f  diagnostics.zip' "$HISTORICAL_SHA  harness.zip" | sha256sum --check --quiet
+          printf '%s\n' '7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534  source.zip' 'ce349e66cf75a0194b59e879d6e50e44e45aa3af34c316de74147490aa990ddd  diagnostics.zip' "$HISTORICAL_SHA  harness.zip" | sha256sum --check --quiet
           python3 - <<'PY'
           import pathlib,zipfile
           for name,dest in [('source.zip','source'),('harness.zip','harness')]:
@@ -112,7 +92,9 @@ jobs:
           cd "$work/source"
           sha256sum --check --quiet SHA256SUMS
           cd "$work"
-          npm install --ignore-scripts --no-audit --no-fund ethers@6.15.0 @foundry-rs/anvil-linux-amd64@1.5.1 > "$work/install.log" 2>&1
+          deps=(ethers@6.15.0 @foundry-rs/anvil-linux-amd64@1.5.1)
+          case "$HISTORICAL_ID" in 51852409157|51853486143) deps+=(solc@0.8.39);; esac
+          npm install --ignore-scripts --no-audit --no-fund "${deps[@]}" > "$work/install.log" 2>&1
       - name: Run fixed native CYD ordinary fixture on localhost pinned fork
         env:
           GH_TOKEN: ${{ env.AUDIT_CONTROLLER_GITHUB_TOKEN }}
