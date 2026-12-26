@@ -89,7 +89,11 @@ const hardhatKnownBuilds={
   '0.8.30':{path:'solc-linux-amd64-v0.8.30+commit.73712a01',version:'0.8.30',build:'commit.73712a01',
     longVersion:'0.8.30+commit.73712a01',
     keccak256:'0xc47307cc6d212f7d86af1ad07800f9ed4715454a1c327a7258e62d769ec8bdc1',
-    sha256:'0xf3e987dc6ecebd4bd350c48edcbc320b46cf9e3109bd3fc3d88f1acaf4c428f7',urls:[]}
+    sha256:'0xf3e987dc6ecebd4bd350c48edcbc320b46cf9e3109bd3fc3d88f1acaf4c428f7',urls:[]},
+  '0.8.39':{path:'solc-linux-amd64-v0.8.39+commit.ce47f2c8',version:'0.8.39',build:'commit.ce47f2c8',
+    longVersion:'0.8.39+commit.ce47f2c8',
+    keccak256:'0x1160f6dbe1b6bc5eb2f4d3e5a9f1ad36b439c37f9421058d88ac2c6136f5095d',
+    sha256:'0xb8b0642d46838575d3177628b685564b52f51f2aee546cb4dce781951d23c666',urls:[]}
 };
 const hardhatCache='/opt/preflight/.cache/hardhat-nodejs/compilers-v2/linux-amd64';
 const hardhatBuilds=[],hardhatReleases={};
