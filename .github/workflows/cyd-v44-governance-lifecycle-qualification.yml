@@ -34,15 +34,15 @@ jobs:
           mkdir -p "$work"
           test "$(gh api repos/curveyield3/Audit-Controller --jq '.private')" = true
           base='Functional-Qualification-Reports/qualification-cyd-v44/source'
-          ref='e5de2e5b5939beba184bf37286db249f3b894596'
+          ref='24ff6879456e13aaa8bff6ad1f0a780a89735851'
           # Git object retrieval preserves binary archives; gh's text response conversion does not.
           gh auth setup-git >/dev/null
           gh repo clone curveyield3/Audit-Controller "$work/input-repo" -- --no-checkout --depth 1 --filter=blob:none > "$work/input-clone.log" 2>&1
           git -C "$work/input-repo" fetch --no-tags --depth=1 origin "$ref" > "$work/input-fetch.log" 2>&1
           git -C "$work/input-repo" show "$ref:$base/CurveYield-CYD-V44-Independent-Writer-Ledger.zip" > "$work/source.zip"
-          git -C "$work/input-repo" show "$ref:$base/CYD-V44-ordinary-diagnostics-harness-r17.zip" > "$work/harness.zip"
+          git -C "$work/input-repo" show "$ref:$base/CYD-V44-ordinary-diagnostics-harness-r18.zip" > "$work/harness.zip"
           cd "$work"
-          printf '%s\n' '7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534  source.zip' 'ce349e66cf75a0194b59e879d6e50e44e45aa3af34c316de74147490aa990ddd  harness.zip' | sha256sum --check --quiet
+          printf '%s\n' '7bb5cc121886f4d0ffbd31344dc51d387a5109854f1beb00ef8a24ba31040534  source.zip' 'ade5aa6dac4e60bb8fec6accc63858400a8141cdde295cfd692f333db3b7ac4e  harness.zip' | sha256sum --check --quiet
           python3 - <<'PY'
           import pathlib,zipfile
           for name,dest in [('source.zip','source'),('harness.zip','harness')]:
@@ -89,7 +89,14 @@ jobs:
             sleep 1
           done
           set +e
-          timeout 900 env FIXTURE_SIGNING_MNEMONIC="$fixture_mnemonic" NODE_PATH="$work/node_modules" CYD_ROOT="$work/source" QA_OUT="$work/result" ETH_FORK_RPC_URL=http://127.0.0.1:18965 QA_ENV=PINNED_FORK FORK_BLOCK=26709259 FORK_HASH=0xca44f0ca329f06f20d7ed7ae7371f477830cca199d5a326d1a0593181164b997 CORE_PPS_POOL=1 NATIVE_POOL_QA=1 CORE_BRIDGE=1 CORE_NORMAL_SETTINGS=1 CORE_TEMPORARY_MINT=1 CORE_RETIRED_EXIT=1 node "$work/harness/safe-core.cjs" > "$work/run.log" 2>&1
+          mode=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("mode","normal"))' "$GITHUB_WORKSPACE/functional-qualification-report/governance/cyd-v44-request.json")
+          case "$mode" in
+            normal) ordinary_flags=(CORE_PPS_POOL=1 NATIVE_POOL_QA=1 CORE_BRIDGE=1 CORE_NORMAL_SETTINGS=1 CORE_TEMPORARY_MINT=1 CORE_RETIRED_EXIT=1);;
+            claim-comparison) ordinary_flags=(CORE_REVENUE=1 QA_CLAIM_COMPARISON=1);;
+            *) echo 'Invalid fixed ordinary mode'; exit 1;;
+          esac
+          printf '%s\n' "$mode" > "$work/ordinary-mode"
+          timeout 900 env FIXTURE_SIGNING_MNEMONIC="$fixture_mnemonic" NODE_PATH="$work/node_modules" CYD_ROOT="$work/source" QA_OUT="$work/result" ETH_FORK_RPC_URL=http://127.0.0.1:18965 QA_ENV=PINNED_FORK FORK_BLOCK=26709259 FORK_HASH=0xca44f0ca329f06f20d7ed7ae7371f477830cca199d5a326d1a0593181164b997 "${ordinary_flags[@]}" node "$work/harness/safe-core.cjs" > "$work/run.log" 2>&1
           result=$?
           unset fixture_mnemonic
           set -e
@@ -144,7 +151,7 @@ jobs:
               return v
           f=w/'result'/'functional-evidence.json'; status={'run_id':os.environ['GITHUB_RUN_ID'],'attempt':os.environ['GITHUB_RUN_ATTEMPT'],'fixture_only':True,'exit_code':int((w/'exit-code').read_text()) if (w/'exit-code').exists() else None,'evidence_present':f.exists()}
           if f.exists():
-              data=scrub(json.loads(f.read_text())); data['run']['scope']='Focused actual grown-PPS native pools, matched local bridge, ordinary temporary repayments, approved parameter edges and strategy retirement/full exits on exact isolated pinned fork.'; (out/'functional-evidence.json').write_text(json.dumps(data,indent=2)+'\n');status['operation_count']=len(data.get('operations',[]));status['native_pools']=data['run'].get('native_pools')
+              data=scrub(json.loads(f.read_text())); data['run']['scope']=('Fixed funded-revenue ordinary caller snapshot comparison; no historical failing-state reproduction' if (w/'ordinary-mode').exists() and (w/'ordinary-mode').read_text().strip()=='claim-comparison' else 'Focused ordinary native pools, matched local bridge, temporary repayments, approved parameter edges and strategy retirement/full exits on exact isolated pinned fork.'); (out/'functional-evidence.json').write_text(json.dumps(data,indent=2)+'\n');status['operation_count']=len(data.get('operations',[]));status['native_pools']=data['run'].get('native_pools')
           for name in ['rpc-preflight.json','fork-cache-observation.json','fork-cache-restore.json','fork-cache-capture.json']:
               if (w/name).exists(): (out/name).write_text(json.dumps(scrub(json.loads((w/name).read_text())),indent=2)+'\n')
           if (w/'run.log').exists(): (out/'sanitized-run.log').write_text(sanitize((w/'run.log').read_text())[-50000:])

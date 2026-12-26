@@ -1,6 +1,7 @@
 {
   "schema": "curveyield-fixed-governance-fixture-v1",
-  "source_commit": "009808adad2adbccfc77ccbae113981465d5f2ff",
-  "scope": "Fixed ordinary qualification with loopback-only mined failure diagnostic capture; same exact source and unchanged normal functional inputs; no live-chain action",
-  "revision": "r16-ordinary-error-collection"
+  "source_commit": "24ff6879456e13aaa8bff6ad1f0a780a89735851",
+  "mode": "claim-comparison",
+  "scope": "Four fixed ordinary funded revenue snapshot comparisons with self vs third-party caller; positive payout and beneficiary credit equality; no historical failure-state variants",
+  "revision": "r18-ordinary-claim-caller-comparison"
 }
